@@ -1,6 +1,11 @@
 @import 'tailwindcss';
+@import '@fontsource-variable/inter';
+@import '@fontsource-variable/jetbrains-mono';
 
 @theme {
+  --font-sans: 'Inter Variable', system-ui, sans-serif;
+  --font-mono: 'JetBrains Mono Variable', ui-monospace, monospace;
+
   --color-bg: #0b1220;
   --color-panel: #111a2e;
   --color-panel-2: #16213a;
@@ -21,7 +26,12 @@ body,
 body {
   background: var(--color-bg);
   color: var(--color-text);
-  font-family: 'Segoe UI', system-ui, sans-serif;
+  font-family: var(--font-sans);
+  font-size: 14px;
+  line-height: 1.5;
+  letter-spacing: -0.01em;
+  -webkit-font-smoothing: antialiased;
+  font-feature-settings: 'cv11', 'ss01';
   overflow: hidden;
   user-select: none;
 }

@@ -10,7 +10,10 @@ import { registerJavaIpc } from './java'
 import { registerRunnerIpc } from './runner'
 import { registerPropertiesIpc } from './properties'
 import { registerFilesIpc } from './files'
-
+import { registerBackupsIpc } from './backups'
+import { registerPlayersIpc } from './players'
+import { registerWorldsIpc } from './worlds'
+import { registerModsIpc } from './mods'
 
 function createWindow(): void {
   // Create the browser window.
@@ -57,7 +60,11 @@ app.whenReady().then(() => {
   registerJavaIpc()
   registerRunnerIpc()
   registerPropertiesIpc()
-    registerFilesIpc()
+  registerFilesIpc()
+  registerBackupsIpc()
+  registerPlayersIpc()
+  registerWorldsIpc()
+  registerModsIpc()
   // Set app user model id for windows
   electronApp.setAppUserModelId('com.electron')
 

@@ -65,6 +65,19 @@ function applyPatch(text: string, patch: Record<string, string>): string {
   return lines.join(eol) + eol
 }
 
+export function readServerPropertyValues(id: string): Record<string, string> {
+  const file = propsPath(id)
+  if (!file || !existsSync(file)) throw new Error('Файл server.properties не найден')
+  return parse(readFileSync(file, 'utf-8'))
+}
+
+export function patchServerPropertyValues(id: string, patch: Record<string, string>): void {
+  const file = propsPath(id)
+  if (!file || !existsSync(file)) throw new Error('Файл server.properties не найден')
+  if (isServerActive(id)) throw new Error('Сначала остановите сервер')
+  writeFileSync(file, applyPatch(readFileSync(file, 'utf-8'), patch), 'utf-8')
+}
+
 export function registerPropertiesIpc(): void {
   ipcMain.handle('props:exists', (_e, id: string) => {
     const file = propsPath(id)

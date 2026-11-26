@@ -15,12 +15,53 @@ const api = {
   servers: {
     list: () => ipcRenderer.invoke('servers:list'),
     add: (data: object) => ipcRenderer.invoke('servers:add', data),
-    remove: (id: string) => ipcRenderer.invoke('servers:remove', id),
+    detectImport: (dir: string) => ipcRenderer.invoke('servers:detectImport', dir),
+    importServer: (data: object) => ipcRenderer.invoke('servers:import', data),
+    remove: (id: string, deleteFiles: boolean) =>
+      ipcRenderer.invoke('servers:remove', id, deleteFiles),
     defaultDir: () => ipcRenderer.invoke('servers:defaultDir'),
     pickFolder: () => ipcRenderer.invoke('servers:pickFolder')
   },
+  backups: {
+    list: (id: string) => ipcRenderer.invoke('backup:list', id),
+    create: (id: string) => ipcRenderer.invoke('backup:create', id),
+    restore: (id: string, backupId: string) =>
+      ipcRenderer.invoke('backup:restore', id, backupId),
+    clone: (id: string, name: string) => ipcRenderer.invoke('server:clone', id, name)
+  },
+  players: {
+    list: (id: string) => ipcRenderer.invoke('players:list', id),
+    action: (id: string, action: string, name?: string) =>
+      ipcRenderer.invoke('players:action', id, action, name)
+  },
+  worlds: {
+    list: (id: string) => ipcRenderer.invoke('worlds:list', id),
+    add: (id: string, name: string, settings: object) =>
+      ipcRenderer.invoke('worlds:add', id, name, settings),
+    select: (id: string, name: string) => ipcRenderer.invoke('worlds:select', id, name),
+    remove: (id: string, name: string) => ipcRenderer.invoke('worlds:remove', id, name),
+    reset: (id: string) => ipcRenderer.invoke('worlds:reset', id),
+    addDatapack: (id: string) => ipcRenderer.invoke('worlds:datapack:add', id),
+    removeDatapack: (id: string, name: string) =>
+      ipcRenderer.invoke('worlds:datapack:remove', id, name)
+  },
+  mods: {
+    list: (id: string) => ipcRenderer.invoke('mods:list', id),
+    toggle: (id: string, name: string, enabled: boolean) =>
+      ipcRenderer.invoke('mods:toggle', id, name, enabled),
+    search: (id: string, query: string, offset?: number) =>
+      ipcRenderer.invoke('modrinth:search', id, query, offset),
+    versions: (id: string, projectId: string) =>
+      ipcRenderer.invoke('modrinth:versions', id, projectId),
+    install: (id: string, versionId: string) =>
+      ipcRenderer.invoke('modrinth:install', id, versionId),
+    importPack: (id: string) => ipcRenderer.invoke('mods:pack:import', id),
+    exportMrpack: (id: string) => ipcRenderer.invoke('mods:pack:export', id),
+    exportServerPack: (id: string) => ipcRenderer.invoke('mods:serverpack:export', id)
+  },
   versions: {
     list: (core: string) => ipcRenderer.invoke('versions:list', core),
+    matrix: () => ipcRenderer.invoke('versions:matrix'),
     jar: (core: string, version: string) => ipcRenderer.invoke('versions:jar', core, version),
     java: (version: string) => ipcRenderer.invoke('versions:java', version)
   },

@@ -1,9 +1,13 @@
 import { useEffect, useRef, useState } from 'react'
+import type { JSX } from 'react'
 import { useI18n } from '../i18n/I18nProvider'
 import ServerSettingsTab from './ServerSettingsTab'
 import ServerFilesTab from './ServerFilesTab'
 import ServerLaunchTab from './ServerLaunchTab'
 import ErrorBoundary from '../components/ErrorBoundary'
+import PlayerManagerTab from './PlayerManagerTab'
+import ModsManagerTab from './ModsManagerTab'
+import WorldManagerTab from './WorldManagerTab'
 
 interface Props {
   server: ServerConfig
@@ -31,7 +35,19 @@ const statusColor: Record<ServerStatus, string> = {
   stopping: 'bg-amber'
 }
 
-function StatCard({ label, value }: { label: string; value: string }) {
+function localizeRunnerMessage(message: string, t: (key: string) => string): string {
+  const conflict = message.match(/^PORT_CONFLICT:(\d+):(.*)$/)
+  if (conflict) {
+    return t('console.portConflict')
+      .replace('{port}', conflict[1])
+      .replace('{server}', conflict[2])
+  }
+  const occupied = message.match(/^\[Lodegate\] PORT_IN_USE:(\d+)$/)
+  if (occupied) return t('console.portInUse').replace('{port}', occupied[1])
+  return message
+}
+
+function StatCard({ label, value }: { label: string; value: string }): JSX.Element {
   return (
     <div className="rounded-xl border border-line bg-panel p-4">
       <div className="text-xs text-muted">{label}</div>
@@ -40,13 +56,16 @@ function StatCard({ label, value }: { label: string; value: string }) {
   )
 }
 
-export default function ServerView({ server, onBack }: Props) {
+export default function ServerView({ server, onBack }: Props): JSX.Element {
   const { t } = useI18n()
   const [tab, setTab] = useState<Tab>('overview')
   const [status, setStatus] = useState<ServerStatus>('stopped')
   const [lines, setLines] = useState<string[]>([])
   const [players, setPlayers] = useState<string[]>([])
-  const [stats, setStats] = useState<ServerStats>({ ramMb: 0, cpu: 0 })
+  const [stats, setStats] = useState<ServerStats>({ ramMb: 0, cpu: 0, tps: null })
+  const [backups, setBackups] = useState<{ id: string; createdAt: number }[]>([])
+  const [backupMessage, setBackupMessage] = useState('')
+  const [backupBusy, setBackupBusy] = useState(false)
   const [maxPlayers, setMaxPlayers] = useState(20)
   const [command, setCommand] = useState('')
   const [error, setError] = useState('')
@@ -80,7 +99,8 @@ export default function ServerView({ server, onBack }: Props) {
       if (d.id === server.id) setPlayers(d.players)
     })
     const offStats = window.api.runner.onStats((d) => {
-      if (d.id === server.id) setStats({ ramMb: d.ramMb, cpu: d.cpu })
+      if (d.id === server.id)
+        setStats({ ramMb: d.ramMb, cpu: d.cpu, tps: d.tps })
     })
     return () => {
       offLog()
@@ -88,6 +108,13 @@ export default function ServerView({ server, onBack }: Props) {
       offPlayers()
       offStats()
     }
+  }, [server.id])
+
+  useEffect(() => {
+    window.api.backups
+      .list(server.id)
+      .then(setBackups)
+      .catch((e) => setBackupMessage(e instanceof Error ? e.message : String(e)))
   }, [server.id])
 
   // Проверяем, создан ли server.properties (от этого зависит замок на вкладке)
@@ -106,7 +133,7 @@ export default function ServerView({ server, onBack }: Props) {
     if (el) el.scrollTop = el.scrollHeight
   }, [lines, tab])
 
-  async function selectTab(id: Tab) {
+  async function selectTab(id: Tab): Promise<void> {
     if (id === 'settings') {
       const [exists, state] = await Promise.all([
         window.api.props.exists(server.id),
@@ -122,7 +149,7 @@ export default function ServerView({ server, onBack }: Props) {
     setTab(id)
   }
 
-  async function start() {
+  async function start(): Promise<void> {
     setError('')
     const accepted = await window.api.runner.eulaStatus(server.id)
     if (!accepted) {
@@ -134,23 +161,67 @@ export default function ServerView({ server, onBack }: Props) {
     if (!res.ok) setError(res.error ?? 'error')
   }
 
-  async function acceptEula() {
+  async function acceptEula(): Promise<void> {
     await window.api.runner.acceptEula(server.id)
     setEulaOpen(false)
     const res = await window.api.runner.start(server.id)
     if (!res.ok) setError(res.error ?? 'error')
   }
 
-  async function sendCommand(text?: string) {
+  async function sendCommand(text?: string): Promise<void> {
     const value = (text ?? command).trim()
     if (!value) return
     if (text === undefined) setCommand('')
     await window.api.runner.command(server.id, value)
   }
 
+  async function createBackup(): Promise<void> {
+    setBackupBusy(true)
+    setBackupMessage('')
+    try {
+      await window.api.backups.create(server.id)
+      setBackups(await window.api.backups.list(server.id))
+      setBackupMessage(t('backup.created'))
+    } catch (e) {
+      setBackupMessage(`${t('backup.error')}: ${e instanceof Error ? e.message : String(e)}`)
+    } finally {
+      setBackupBusy(false)
+    }
+  }
+
+  async function restoreBackup(id: string): Promise<void> {
+    if (!window.confirm(t('backup.confirmRestore'))) return
+    setBackupBusy(true)
+    setBackupMessage('')
+    try {
+      await window.api.backups.restore(server.id, id)
+      setBackups(await window.api.backups.list(server.id))
+      setBackupMessage(t('backup.restored'))
+    } catch (e) {
+      setBackupMessage(`${t('backup.error')}: ${e instanceof Error ? e.message : String(e)}`)
+    } finally {
+      setBackupBusy(false)
+    }
+  }
+
+  async function cloneServer(): Promise<void> {
+    setBackupBusy(true)
+    setBackupMessage('')
+    try {
+      await window.api.backups.clone(server.id, `${server.name} (${t('backup.testSuffix')})`)
+      onBack()
+    } catch (e) {
+      setBackupMessage(`${t('backup.error')}: ${e instanceof Error ? e.message : String(e)}`)
+      setBackupBusy(false)
+    }
+  }
+
   const canStart = status === 'stopped'
   const canStop = status === 'starting' || status === 'running'
   const live = status !== 'stopped'
+  const visibleTabs = TABS.filter(
+    (id) => server.core !== 'velocity' || (id !== 'players' && id !== 'world')
+  )
 
   const quick: { label: string; cmd: string }[] = [
     { label: t('overview.save'), cmd: 'save-all' },
@@ -197,7 +268,7 @@ export default function ServerView({ server, onBack }: Props) {
       </div>
 
       <div className="mt-6 flex gap-1 overflow-x-auto border-b border-line">
-        {TABS.map((id) => (
+        {visibleTabs.map((id) => (
           <button
             key={id}
             onClick={() => selectTab(id)}
@@ -219,14 +290,36 @@ export default function ServerView({ server, onBack }: Props) {
 
       {error && (
         <div className="mt-4 rounded-lg border border-amber/40 bg-amber/10 px-3 py-2 text-xs text-amber">
-          {t('console.startError')}: {error}
+          {t('console.startError')}: {localizeRunnerMessage(error, t)}
         </div>
       )}
 
-      {tab !== 'overview' && tab !== 'settings' && tab !== 'files' && tab !== 'launch' && (
+      {tab !== 'overview' &&
+        tab !== 'settings' &&
+        tab !== 'files' &&
+        tab !== 'launch' &&
+        tab !== 'players' &&
+        tab !== 'plugins' &&
+        tab !== 'world' && (
         <div className="mt-6 flex flex-1 items-center justify-center rounded-xl border border-dashed border-line text-sm text-muted">
           {t('tabs.soon')}
         </div>
+      )}
+
+      {tab === 'players' && (
+        <ErrorBoundary key={`${server.id}-players`}>
+          <PlayerManagerTab server={server} status={status} onlinePlayers={players} />
+        </ErrorBoundary>
+      )}
+      {tab === 'plugins' && (
+        <ErrorBoundary key={`${server.id}-mods`}>
+          <ModsManagerTab server={server} status={status} />
+        </ErrorBoundary>
+      )}
+      {tab === 'world' && (
+        <ErrorBoundary key={`${server.id}-world`}>
+          <WorldManagerTab server={server} status={status} />
+        </ErrorBoundary>
       )}
 
       {tab === 'settings' && (
@@ -251,14 +344,59 @@ export default function ServerView({ server, onBack }: Props) {
     
       {tab === 'overview' && (
         <div className="mt-6 flex min-h-0 flex-1 flex-col gap-4">
-          <div className="grid grid-cols-4 gap-3">
+          <div className="grid grid-cols-5 gap-3">
             <StatCard label={t('overview.ram')} value={ramText} />
             <StatCard label={t('overview.cpu')} value={`${live ? stats.cpu.toFixed(1) : '0.0'}%`} />
             <StatCard label={t('overview.players')} value={`${players.length} / ${maxPlayers}`} />
             <StatCard
+              label={t('overview.tps')}
+              value={stats.tps === null ? '—' : stats.tps.toFixed(1)}
+            />
+            <StatCard
               label={t('overview.java')}
               value={server.javaMajor ? `Java ${server.javaMajor}` : '—'}
             />
+          </div>
+
+          <div className="rounded-xl border border-line bg-panel p-4">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <div className="text-sm font-medium">{t('backup.title')}</div>
+                <div className="mt-1 text-xs text-muted">
+                  {backups.length === 0
+                    ? t('backup.empty')
+                    : backups.slice(0, 3).map((backup) => (
+                        <div key={backup.id} className="mt-1 flex items-center justify-between gap-3">
+                          <span>{new Date(backup.createdAt).toLocaleString()}</span>
+                          <button
+                            onClick={() => restoreBackup(backup.id)}
+                            disabled={status !== 'stopped' || backupBusy}
+                            className="text-teal hover:underline disabled:opacity-40"
+                          >
+                            {t('backup.restore')}
+                          </button>
+                        </div>
+                      ))}
+                </div>
+              </div>
+              <div className="flex gap-2">
+                <button
+                  onClick={createBackup}
+                  disabled={status !== 'stopped' || backupBusy}
+                  className="rounded-lg border border-line px-3 py-2 text-xs disabled:opacity-40"
+                >
+                  {t('backup.create')}
+                </button>
+                <button
+                  onClick={cloneServer}
+                  disabled={status !== 'stopped' || backupBusy}
+                  className="rounded-lg border border-line px-3 py-2 text-xs disabled:opacity-40"
+                >
+                  {t('backup.clone')}
+                </button>
+              </div>
+            </div>
+            {backupMessage && <div className="mt-2 text-xs text-muted">{backupMessage}</div>}
           </div>
 
           <div className="flex min-h-0 flex-1 flex-col rounded-xl border border-line bg-panel">
@@ -280,7 +418,7 @@ export default function ServerView({ server, onBack }: Props) {
                         : 'text-text'
                   }
                 >
-                  {line}
+                  {localizeRunnerMessage(line, t)}
                 </div>
               ))}
             </div>

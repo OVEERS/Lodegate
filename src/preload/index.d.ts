@@ -2,6 +2,7 @@ import { ElectronAPI } from '@electron-toolkit/preload'
 
 declare global {
   type ServerStatus = 'stopped' | 'installing' | 'starting' | 'running' | 'stopping'
+  type CoreId = 'paper' | 'purpur' | 'folia' | 'velocity' | 'vanilla' | 'fabric' | 'forge' | 'neoforge'
 
   interface AppSettings {
     language: 'ru' | 'en'
@@ -22,7 +23,7 @@ declare global {
   interface ServerConfig {
     id: string
     name: string
-    core: 'paper' | 'vanilla'
+    core: CoreId
     mcVersion: string
     dir: string
     minRamMb: number
@@ -32,12 +33,15 @@ declare global {
     javaMajor?: number
 
     javaPath?: string
+    jarName?: string
+    runArgsFile?: string
+    coreVersion?: string
     launch: LaunchSettings
   }
 
   interface InstallProgress {
     id: string
-    stage: 'preparing' | 'downloading' | 'java' | 'done' | 'error'
+    stage: 'preparing' | 'downloading' | 'java' | 'core' | 'done' | 'error'
     received: number
     total: number
     message?: string
@@ -46,6 +50,7 @@ declare global {
   interface ServerStats {
     ramMb: number
     cpu: number
+    tps: number | null
   }
 
   interface FileEntry {
@@ -57,6 +62,53 @@ declare global {
   interface FileOpResult {
     ok: boolean
     error?: string
+  }
+
+  interface PlayerHistoryEntry {
+    name: string
+    action: 'joined' | 'left'
+    at: number
+  }
+
+  interface PlayerLists {
+    whitelist: { uuid: string; name: string }[]
+    operators: { uuid: string; name: string }[]
+    bans: { uuid: string; name: string }[]
+    history: PlayerHistoryEntry[]
+  }
+
+  interface WorldList {
+    active: string
+    worlds: string[]
+    datapacks: string[]
+    settings: { seed: string; type: string; structures: boolean }
+  }
+
+  type ModClientSupport = 'client-only' | 'server-compatible' | 'unknown'
+
+  interface ManagedMod {
+    name: string
+    enabled: boolean
+    kind: 'plugin' | 'mod'
+    sha1: string
+    clientSupport: ModClientSupport
+  }
+
+  interface ModrinthProject {
+    project_id: string
+    slug: string
+    title: string
+    description: string
+    downloads: number
+    icon_url: string | null
+    categories: string[]
+  }
+
+  interface ModrinthVersion {
+    id: string
+    version_number: string
+    game_versions: string[]
+    loaders: string[]
   }
 
   interface Window {
@@ -72,16 +124,76 @@ declare global {
         add: (
           data: Omit<ServerConfig, 'id' | 'createdAt' | 'installed' | 'launch'>
         ) => Promise<ServerConfig>
-        remove: (id: string) => Promise<ServerConfig[]>
+        detectImport: (dir: string) => Promise<{
+          name: string
+          core: CoreId | null
+          mcVersion: string | null
+        }>
+        importServer: (data: {
+          name: string
+          core: CoreId
+          mcVersion: string
+          dir: string
+        }) => Promise<ServerConfig>
+        remove: (id: string, deleteFiles: boolean) => Promise<ServerConfig[]>
         defaultDir: () => Promise<string>
         pickFolder: () => Promise<string | null>
       }
+      backups: {
+        list: (id: string) => Promise<{ id: string; createdAt: number }[]>
+        create: (id: string) => Promise<{ id: string; createdAt: number }>
+        restore: (id: string, backupId: string) => Promise<{ ok: boolean }>
+        clone: (id: string, name: string) => Promise<ServerConfig>
+      }
+      players: {
+        list: (id: string) => Promise<PlayerLists>
+        action: (id: string, action: string, name?: string) => Promise<{ ok: boolean; server: string }>
+      }
+      worlds: {
+        list: (id: string) => Promise<WorldList>
+        add: (
+          id: string,
+          name: string,
+          settings: { seed: string; type: string; structures: boolean }
+        ) => Promise<{ ok: boolean; active: string }>
+        select: (id: string, name: string) => Promise<{ ok: boolean }>
+        remove: (id: string, name: string) => Promise<{ ok: boolean }>
+        reset: (id: string) => Promise<{ ok: boolean; active: string }>
+        addDatapack: (id: string) => Promise<{ ok: boolean; error?: string }>
+        removeDatapack: (id: string, name: string) => Promise<{ ok: boolean }>
+      }
+      mods: {
+        list: (id: string) => Promise<{ entries: ManagedMod[]; analysisError?: string }>
+        toggle: (id: string, name: string, enabled: boolean) => Promise<{ ok: boolean }>
+        search: (
+          id: string,
+          query: string,
+          offset?: number
+        ) => Promise<{ hits: ModrinthProject[]; total_hits: number }>
+        versions: (id: string, projectId: string) => Promise<ModrinthVersion[]>
+        install: (
+          id: string,
+          versionId: string
+        ) => Promise<{ installed: string[]; dependencies: number }>
+        importPack: (
+          id: string
+        ) => Promise<{ cancelled: boolean; backupId?: string; files?: number }>
+        exportMrpack: (id: string) => Promise<{ cancelled: boolean; path?: string }>
+        exportServerPack: (id: string) => Promise<{ cancelled: boolean; path?: string }>
+      }
       versions: {
-        list: (core: 'paper' | 'vanilla') => Promise<string[]>
+        list: (core: CoreId) => Promise<string[]>
+        matrix: () => Promise<Record<string, string[]>>
         jar: (
-          core: 'paper' | 'vanilla',
+          core: CoreId,
           version: string
-        ) => Promise<{ url: string; fileName: string; build?: number }>
+        ) => Promise<{
+          url: string
+          fileName: string
+          build?: number
+          coreVersion?: string
+          installer?: boolean
+        }>
         java: (version: string) => Promise<number>
       }
       install: {

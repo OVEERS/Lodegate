@@ -4,13 +4,16 @@ import { cpus, totalmem } from 'os'
 import { join } from 'path'
 import { existsSync, readFileSync, writeFileSync } from 'fs'
 import { loadServers, updateServer } from './servers'
-import { buildLaunchArgs, formatCommand, resolveJava, sanitizeLaunch } from './launch'
+import { buildLaunchArgs, formatCommand, resolveJava, sanitizeLaunch, targetOf } from './launch'
 import { listInstalledJava } from './java'
 import type { ServerStatus } from './types'
+import { recordPlayerEvent } from './playerHistory'
+
 
 interface Stats {
   ramMb: number
   cpu: number
+  tps: number | null
 }
 
 interface Running {
@@ -24,9 +27,13 @@ interface Running {
   sampling: boolean
   startedAt: number
   stopRequested: boolean
+  stopCommand: string
+  tpsTimer?: NodeJS.Timeout
+  outputBuffer: string
 }
 
 const running = new Map<string, Running>()
+const lastLogs = new Map<string, string[]>()
 const crashCount = new Map<string, number>()
 const restartTimers = new Map<string, NodeJS.Timeout>()
 const MAX_LOG_LINES = 1000
@@ -59,19 +66,31 @@ function sendPlayers(id: string): void {
 
 function pushLog(id: string, text: string): void {
   const r = running.get(id)
+  const log = r?.log ?? lastLogs.get(id) ?? []
+  if (!r) lastLogs.set(id, log)
   const lines = text.split(/\r?\n/).filter((l) => l.length > 0)
   for (const line of lines) {
-    if (r) {
-      r.log.push(line)
-      if (r.log.length > MAX_LOG_LINES) r.log.shift()
+    log.push(line)
+    if (log.length > MAX_LOG_LINES) log.shift()
 
+    if (r) {
       const joined = line.match(/: (\S+) joined the game/)
       const left = line.match(/: (\S+) left the game/)
       if (joined) {
         r.players.add(joined[1])
+        try {
+          recordPlayerEvent(id, joined[1], 'joined')
+        } catch (error) {
+          console.error(`Не удалось сохранить историю входа игрока ${joined[1]}`, error)
+        }
         sendPlayers(id)
       } else if (left) {
         r.players.delete(left[1])
+        try {
+          recordPlayerEvent(id, left[1], 'left')
+        } catch (error) {
+          console.error(`Не удалось сохранить историю выхода игрока ${left[1]}`, error)
+        }
         sendPlayers(id)
       }
     }
@@ -118,13 +137,27 @@ function sampleStats(id: string): void {
           if (dWall > 0) cpu = Math.max(0, Math.min(100, (dSec / dWall / CORES) * 100))
         }
         if (data.CPU !== null) cur.lastCpu = { sec: data.CPU, at: now }
-        cur.stats = { ramMb: data.WorkingSet64 / 1024 / 1024, cpu }
+        cur.stats = { ...cur.stats, ramMb: data.WorkingSet64 / 1024 / 1024, cpu }
         sendAll('server:stats', { id, ...cur.stats })
       } catch {
         /* пропускаем неудачный замер */
       }
     }
   )
+}
+
+function readServerPort(dir: string): number {
+  try {
+    const file = join(dir, 'server.properties')
+    if (existsSync(file)) {
+      const m = readFileSync(file, 'utf-8').match(/^server-port\s*=\s*(\d+)/m)
+      const port = m ? Number(m[1]) : 25565
+      if (Number.isInteger(port) && port > 0 && port <= 65535) return port
+    }
+  } catch {
+    /* игнорируем */
+  }
+  return 25565
 }
 
 function isEulaAccepted(dir: string): boolean {
@@ -152,10 +185,21 @@ function cancelRestart(id: string): void {
 export function startServer(id: string): void {
   if (running.has(id)) throw new Error('Сервер уже запущен')
 
-  const server = loadServers().find((s) => s.id === id)
+  const servers = loadServers()
+  const server = servers.find((s) => s.id === id)
   if (!server) throw new Error('Сервер не найден')
   if (!server.installed) throw new Error('Сервер не установлен')
-  if (!isEulaAccepted(server.dir)) throw new Error('EULA_NOT_ACCEPTED')
+  if (server.core !== 'velocity' && !isEulaAccepted(server.dir)) {
+    throw new Error('EULA_NOT_ACCEPTED')
+  }
+  if (server.core !== 'velocity') {
+    const port = readServerPort(server.dir)
+    const conflict = [...running.keys()]
+      .filter((otherId) => otherId !== id)
+      .map((otherId) => servers.find((candidate) => candidate.id === otherId))
+      .find((other) => other && other.core !== 'velocity' && readServerPort(other.dir) === port)
+    if (conflict) throw new Error(`PORT_CONFLICT:${port}:${conflict.name}`)
+  }
 
   const launch = sanitizeLaunch(server.launch)
   const javaPath = resolveJava(server.javaPath, launch)
@@ -167,26 +211,57 @@ export function startServer(id: string): void {
     )
   }
 
-  const args = buildLaunchArgs(server.minRamMb, server.maxRamMb, launch)
+  const args = buildLaunchArgs(server.minRamMb, server.maxRamMb, launch, targetOf(server))
   const proc = spawn(javaPath, args, { cwd: server.dir })
+  const log: string[] = []
+  lastLogs.set(id, log)
   const entry: Running = {
     proc,
     status: 'starting',
-    log: [],
+    log,
     players: new Set(),
-    stats: { ramMb: 0, cpu: 0 },
+    stats: { ramMb: 0, cpu: 0, tps: null },
     sampling: false,
     startedAt: Date.now(),
-    stopRequested: false
+    stopRequested: false,
+    stopCommand: server.core === 'velocity' ? 'shutdown' : 'stop',
+    outputBuffer: ''
   }
   running.set(id, entry)
   setStatus(id, 'starting')
 
   entry.timer = setInterval(() => sampleStats(id), 3000)
+  if (server.core === 'paper' || server.core === 'purpur') {
+    entry.tpsTimer = setInterval(() => {
+      if (running.get(id)?.status === 'running' && !proc.stdin.destroyed) proc.stdin.write('tps\n')
+    }, 15000)
+  }
 
+  let portWarningReported = false
   const onData = (data: Buffer): void => {
     const text = data.toString('utf-8')
+    const current = running.get(id)
+    if (current) {
+      const lines = (current.outputBuffer + text).split(/\r?\n/)
+      current.outputBuffer = lines.pop() ?? ''
+      for (const line of lines) {
+        const tpsLine = line.match(/TPS from last 1m,\s*5m,\s*15m:\s*([\d.]+)/i)
+        const tps = tpsLine ? Number(tpsLine[1]) : NaN
+        if (Number.isFinite(tps)) {
+          current.stats = { ...current.stats, tps }
+          sendAll('server:stats', { id, ...current.stats })
+        }
+      }
+    }
     pushLog(id, text)
+    if (
+      server.core !== 'velocity' &&
+      !portWarningReported &&
+      /FAILED TO BIND TO PORT|Address already in use: bind/i.test(text)
+    ) {
+      portWarningReported = true
+      pushLog(id, `[Lodegate] PORT_IN_USE:${readServerPort(server.dir)}`)
+    }
     if (/\bDone \(/.test(text)) setStatus(id, 'running')
   }
   proc.stdout.on('data', onData)
@@ -200,6 +275,8 @@ export function startServer(id: string): void {
     pushLog(id, `[Lodegate] Процесс завершён, код ${code}`)
     const r = running.get(id)
     if (r?.timer) clearInterval(r.timer)
+    if (r?.tpsTimer) clearInterval(r.tpsTimer)
+    if (r) lastLogs.set(id, r.log)
 
     const intentional = (r?.stopRequested ?? false) || quitting
     const uptime = r ? Date.now() - r.startedAt : 0
@@ -224,7 +301,7 @@ export function startServer(id: string): void {
 
     running.delete(id)
     sendAll('server:players', { id, players: [] })
-    sendAll('server:stats', { id, ramMb: 0, cpu: 0 })
+    sendAll('server:stats', { id, ramMb: 0, cpu: 0, tps: null })
     sendAll('server:status', { id, status: 'stopped' as ServerStatus })
 
     if (restartIn) {
@@ -249,7 +326,7 @@ export function stopServer(id: string): void {
   if (!r) return
   r.stopRequested = true
   setStatus(id, 'stopping')
-  r.proc.stdin.write('stop\n')
+  r.proc.stdin.write(r.stopCommand + '\n')
 
   setTimeout(() => {
     if (running.has(id)) {
@@ -265,10 +342,34 @@ export function sendCommand(id: string, command: string): void {
   r.proc.stdin.write(command + '\n')
 }
 
-export function stopAllServers(): void {
+export async function stopAllServers(): Promise<void> {
   for (const timer of restartTimers.values()) clearTimeout(timer)
   restartTimers.clear()
-  for (const id of running.keys()) stopServer(id)
+  const active = [...running.entries()]
+  await Promise.all(
+    active.map(async ([id, r]) => {
+      r.stopRequested = true
+      setStatus(id, 'stopping')
+      try {
+        r.proc.stdin.write(r.stopCommand + '\n')
+      } catch (error) {
+        pushLog(id, `[Lodegate] Не удалось отправить команду остановки: ${String(error)}`)
+      }
+      await new Promise<void>((resolve) => {
+        if (!running.has(id)) return resolve()
+        const timer = setTimeout(() => {
+          if (running.has(id)) r.proc.kill()
+          const killTimer = setTimeout(resolve, 5000)
+          killTimer.unref()
+        }, 30000)
+        timer.unref()
+        r.proc.once('close', () => {
+          clearTimeout(timer)
+          resolve()
+        })
+      })
+    })
+  )
 }
 
 export function registerRunnerIpc(): void {
@@ -296,16 +397,18 @@ export function registerRunnerIpc(): void {
     const server = loadServers().find((s) => s.id === id)
     return {
       status: (r?.status ?? 'stopped') as ServerStatus,
-      log: r?.log ?? [],
+      log: r?.log ?? lastLogs.get(id) ?? [],
       players: r ? [...r.players] : [],
-      stats: r?.stats ?? { ramMb: 0, cpu: 0 },
+      stats: r?.stats ?? { ramMb: 0, cpu: 0, tps: null },
       maxPlayers: server ? readMaxPlayers(server.dir) : 20
     }
   })
 
-  ipcMain.handle('server:eulaStatus', (_e, id: string) => {
+    ipcMain.handle('server:eulaStatus', (_e, id: string) => {
     const server = loadServers().find((s) => s.id === id)
-    return server ? isEulaAccepted(server.dir) : false
+    if (!server) return false
+    if (server.core === 'velocity') return true
+    return isEulaAccepted(server.dir)
   })
 
   ipcMain.handle('server:acceptEula', (_e, id: string) => {
@@ -329,7 +432,7 @@ export function registerRunnerIpc(): void {
       if (!server) return ''
       const launch = sanitizeLaunch(raw as never)
       const java = resolveJava(server.javaPath, launch) ?? 'java'
-      return formatCommand(java, buildLaunchArgs(minRamMb, maxRamMb, launch))
+            return formatCommand(java, buildLaunchArgs(minRamMb, maxRamMb, launch, targetOf(server)))
     }
   )
 
@@ -348,8 +451,15 @@ export function registerRunnerIpc(): void {
     }
   )
 
-  app.on('before-quit', () => {
+  let allowQuit = false
+  app.on('before-quit', (event) => {
+    if (allowQuit || (!running.size && !restartTimers.size)) return
+    event.preventDefault()
+    if (quitting) return
     quitting = true
-    stopAllServers()
+    void stopAllServers().then(() => {
+      allowQuit = true
+      app.quit()
+    })
   })
 }
