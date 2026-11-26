@@ -146,8 +146,8 @@ export function TunnelsPage(): ReactElement {
   })
   const [relayOptions, setRelayOptions] = useState({
     bindPort: '7000',
-    portStart: '25565',
-    portEnd: '25575',
+    portStart: '25000',
+    portEnd: '25100',
     maxInvites: '10',
     maxConnections: '100',
     bandwidthLimitMBps: '5'
