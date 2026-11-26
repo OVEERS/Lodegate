@@ -14,6 +14,11 @@ import { registerBackupsIpc } from './backups'
 import { registerPlayersIpc } from './players'
 import { registerWorldsIpc } from './worlds'
 import { registerModsIpc } from './mods'
+import { cleanupTunnelMappings, registerTunnelsIpc } from './tunnels'
+import { cleanupFrpProcesses, registerFrpIpc } from './frp'
+
+let tunnelCleanupStarted = false
+let allowQuit = false
 
 function createWindow(): void {
   // Create the browser window.
@@ -65,8 +70,10 @@ app.whenReady().then(() => {
   registerPlayersIpc()
   registerWorldsIpc()
   registerModsIpc()
+  registerTunnelsIpc()
+  registerFrpIpc()
   // Set app user model id for windows
-  electronApp.setAppUserModelId('com.electron')
+  electronApp.setAppUserModelId('com.oveers.lodegate')
 
   // Default open or close DevTools by F12 in development
   // and ignore CommandOrControl + R in production.
@@ -85,6 +92,22 @@ app.whenReady().then(() => {
     // dock icon is clicked and there are no other windows open.
     if (BrowserWindow.getAllWindows().length === 0) createWindow()
   })
+})
+
+app.on('before-quit', (event) => {
+  if (allowQuit) return
+  event.preventDefault()
+  if (tunnelCleanupStarted) return
+
+  tunnelCleanupStarted = true
+  void Promise.all([cleanupTunnelMappings(), cleanupFrpProcesses()])
+    .catch((error) => {
+      console.error('Не удалось очистить UPnP-пробросы при выходе', error)
+    })
+    .finally(() => {
+      allowQuit = true
+      app.quit()
+    })
 })
 
 // Quit when all windows are closed, except on macOS. There, it's common

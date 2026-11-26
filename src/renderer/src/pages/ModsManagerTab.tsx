@@ -5,21 +5,63 @@ import { useI18n } from '../i18n/I18nProvider'
 interface Props {
   server: ServerConfig
   status: ServerStatus
+  kind: 'mod' | 'plugin'
 }
 
-export default function ModsManagerTab({ server, status }: Props): JSX.Element {
+function ProjectIcon({
+  src,
+  title,
+  size = 'small'
+}: {
+  src?: string | null
+  title: string
+  size?: 'small' | 'large'
+}): JSX.Element {
+  const [failed, setFailed] = useState(false)
+  const sizeClass = size === 'large' ? 'h-12 w-12 text-lg' : 'h-10 w-10 text-sm'
+  if (!src || failed) {
+    return (
+      <div
+        aria-hidden="true"
+        className={`flex shrink-0 items-center justify-center rounded-xl bg-panel-2 font-semibold text-teal ${sizeClass}`}
+      >
+        {title.trim().charAt(0).toUpperCase() || '•'}
+      </div>
+    )
+  }
+  return (
+    <img
+      src={src}
+      alt=""
+      loading="lazy"
+      referrerPolicy="no-referrer"
+      onError={() => setFailed(true)}
+      className={`shrink-0 rounded-xl bg-panel-2 object-cover ${sizeClass}`}
+    />
+  )
+}
+
+export default function ModsManagerTab({ server, status, kind }: Props): JSX.Element {
   const { t } = useI18n()
   const [entries, setEntries] = useState<ManagedMod[]>([])
+  const [section, setSection] = useState<'installed' | 'catalog'>('installed')
+  const [installedQuery, setInstalledQuery] = useState('')
   const [query, setQuery] = useState('')
   const [results, setResults] = useState<ModrinthProject[]>([])
   const [selectedProject, setSelectedProject] = useState<ModrinthProject | null>(null)
   const [versions, setVersions] = useState<ModrinthVersion[]>([])
+  const [loadingProjectId, setLoadingProjectId] = useState<string | null>(null)
+  const [installingVersionId, setInstallingVersionId] = useState<string | null>(null)
+  const [hasSearched, setHasSearched] = useState(false)
   const [analysisError, setAnalysisError] = useState('')
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
   const [busy, setBusy] = useState(false)
   const stopped = status === 'stopped' && server.installed
-  const supportsCatalog = server.core !== 'vanilla'
+  const activeCount = entries.filter((entry) => entry.enabled).length
+  const filteredEntries = entries.filter((entry) =>
+    entry.name.toLowerCase().includes(installedQuery.trim().toLowerCase())
+  )
 
   const refresh = useCallback(async () => {
     try {
@@ -57,6 +99,7 @@ export default function ModsManagerTab({ server, status }: Props): JSX.Element {
     setNotice('')
     setSelectedProject(null)
     setVersions([])
+    setHasSearched(true)
     try {
       const result = await window.api.mods.search(server.id, query)
       setResults(result.hits)
@@ -68,8 +111,14 @@ export default function ModsManagerTab({ server, status }: Props): JSX.Element {
   }
 
   async function chooseProject(project: ModrinthProject): Promise<void> {
+    if (selectedProject?.project_id === project.project_id) {
+      setSelectedProject(null)
+      setVersions([])
+      return
+    }
     setSelectedProject(project)
     setVersions([])
+    setLoadingProjectId(project.project_id)
     setBusy(true)
     setError('')
     try {
@@ -77,11 +126,13 @@ export default function ModsManagerTab({ server, status }: Props): JSX.Element {
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : String(reason))
     } finally {
+      setLoadingProjectId(null)
       setBusy(false)
     }
   }
 
   async function install(versionId: string): Promise<void> {
+    setInstallingVersionId(versionId)
     setBusy(true)
     setError('')
     setNotice('')
@@ -102,6 +153,7 @@ export default function ModsManagerTab({ server, status }: Props): JSX.Element {
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : String(reason))
     } finally {
+      setInstallingVersionId(null)
       setBusy(false)
     }
   }
@@ -158,7 +210,9 @@ export default function ModsManagerTab({ server, status }: Props): JSX.Element {
     <div className="mt-6 min-h-0 flex-1 space-y-4 overflow-y-auto">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h2 className="text-lg font-semibold">{t('mods.title')}</h2>
+          <h2 className="text-lg font-semibold">
+            {kind === 'mod' ? t('mods.modTitle') : t('mods.pluginTitle')}
+          </h2>
           <p className="mt-1 text-xs text-muted">
             {t('mods.compatibility').replace('{version}', server.mcVersion)}
           </p>
@@ -187,73 +241,136 @@ export default function ModsManagerTab({ server, status }: Props): JSX.Element {
         </div>
       )}
 
-      <section className="rounded-xl border border-line bg-panel p-4">
-        <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
-          <h3 className="text-sm font-medium">{t('mods.installedTitle')}</h3>
-          <div className="flex flex-wrap gap-2">
-            <button
-              onClick={() => void packAction('importPack')}
-              disabled={!stopped || busy}
-              className="rounded-lg border border-line px-3 py-2 text-xs disabled:opacity-40"
-            >
-              {t('mods.importPack')}
-            </button>
-            {['fabric', 'forge', 'neoforge'].includes(server.core) && (
+      <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-line bg-panel p-3">
+        <div className="flex gap-1">
+          <button
+            onClick={() => setSection('installed')}
+            className={`rounded-lg px-3 py-2 text-xs transition-colors ${
+              section === 'installed' ? 'bg-teal text-bg' : 'text-muted hover:text-text'
+            }`}
+          >
+            {t('mods.installedTab')} <span className="ml-1 opacity-70">{entries.length}</span>
+          </button>
+          <button
+            onClick={() => setSection('catalog')}
+            className={`rounded-lg px-3 py-2 text-xs transition-colors ${
+              section === 'catalog' ? 'bg-teal text-bg' : 'text-muted hover:text-text'
+            }`}
+          >
+            {t('mods.catalogTab')}
+          </button>
+        </div>
+        <div className="flex gap-2 text-xs text-muted">
+          <span className="rounded-full bg-panel-2 px-2.5 py-1">
+            {t('mods.activeCount').replace('{count}', String(activeCount))}
+          </span>
+          <span className="rounded-full bg-panel-2 px-2.5 py-1">
+            {t('mods.versionTag').replace('{version}', server.mcVersion)}
+          </span>
+        </div>
+      </div>
+
+      {section === 'installed' && (
+        <section className="rounded-xl border border-line bg-panel p-4">
+          <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
+            <h3 className="text-sm font-medium">{t('mods.installedTitle')}</h3>
+            <div className="flex flex-wrap gap-2">
               <button
-                onClick={() => void packAction('exportMrpack')}
+                onClick={() => void packAction('importPack')}
                 disabled={!stopped || busy}
                 className="rounded-lg border border-line px-3 py-2 text-xs disabled:opacity-40"
               >
-                {t('mods.exportMrpack')}
+                {t('mods.importPack')}
               </button>
-            )}
-            <button
-              onClick={() => void packAction('exportServerPack')}
-              disabled={!stopped || busy}
-              className="rounded-lg border border-line px-3 py-2 text-xs disabled:opacity-40"
-            >
-              {t('mods.exportServerPack')}
-            </button>
-          </div>
-        </div>
-        {entries.length === 0 ? (
-          <p className="text-xs text-muted">{t('mods.empty')}</p>
-        ) : (
-          <div className="space-y-2">
-            {entries.map((entry) => (
-              <div
-                key={`${entry.name}-${entry.sha1}`}
-                className="flex flex-wrap items-center justify-between gap-3 border-t border-line pt-2"
-              >
-                <div className="min-w-0">
-                  <div className="break-all text-sm">
-                    {entry.name}
-                    {!entry.enabled && (
-                      <span className="ml-2 text-xs text-muted">({t('mods.disabled')})</span>
-                    )}
-                  </div>
-                  <div
-                    className={`mt-1 text-xs ${entry.clientSupport === 'client-only' ? 'text-amber' : 'text-muted'}`}
-                  >
-                    {supportText(entry.clientSupport)}
-                  </div>
-                </div>
+              {['fabric', 'forge', 'neoforge'].includes(server.core) && (
                 <button
-                  onClick={() => void toggle(entry)}
+                  onClick={() => void packAction('exportMrpack')}
                   disabled={!stopped || busy}
-                  className="rounded-md border border-line px-2 py-1 text-xs disabled:opacity-40"
+                  className="rounded-lg border border-line px-3 py-2 text-xs disabled:opacity-40"
                 >
-                  {t(entry.enabled ? 'mods.disable' : 'mods.enable')}
+                  {t('mods.exportMrpack')}
                 </button>
-              </div>
-            ))}
+              )}
+              <button
+                onClick={() => void packAction('exportServerPack')}
+                disabled={!stopped || busy}
+                className="rounded-lg border border-line px-3 py-2 text-xs disabled:opacity-40"
+              >
+                {t('mods.exportServerPack')}
+              </button>
+            </div>
           </div>
-        )}
-      </section>
+          {entries.length > 0 && (
+            <label className="mb-3 block">
+              <span className="sr-only">{t('mods.filterInstalled')}</span>
+              <input
+                value={installedQuery}
+                onChange={(event) => setInstalledQuery(event.target.value)}
+                placeholder={t('mods.filterInstalled')}
+                className="w-full rounded-lg border border-line bg-panel-2 px-3 py-2 text-sm outline-none focus:border-teal"
+              />
+            </label>
+          )}
+          {entries.length === 0 ? (
+            <div className="rounded-xl border border-dashed border-line px-4 py-10 text-center">
+              <div className="text-sm font-medium">{t('mods.empty')}</div>
+              <p className="mt-1 text-xs text-muted">{t('mods.emptyHint')}</p>
+            </div>
+          ) : filteredEntries.length === 0 ? (
+            <p className="py-6 text-center text-xs text-muted">{t('mods.noMatches')}</p>
+          ) : (
+            <div className="space-y-2">
+              {filteredEntries.map((entry) => (
+                <div
+                  key={`${entry.name}-${entry.sha1}`}
+                  className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-line bg-panel-2/50 p-3"
+                >
+                  <div className="flex min-w-0 items-center gap-3">
+                    <ProjectIcon
+                      key={entry.iconUrl ?? entry.name}
+                      src={entry.iconUrl}
+                      title={entry.name}
+                    />
+                    <div className="min-w-0">
+                      <div className="break-all text-sm font-medium">{entry.name}</div>
+                      <div className="mt-1 flex flex-wrap items-center gap-2 text-xs text-muted">
+                        <span
+                          className={`rounded-full px-2 py-0.5 ${entry.enabled ? 'bg-teal/10 text-teal' : 'bg-panel-2 text-muted'}`}
+                        >
+                          {t(entry.enabled ? 'mods.enabled' : 'mods.disabled')}
+                        </span>
+                        {kind === 'mod' && (
+                          <span
+                            className={
+                              entry.clientSupport === 'client-only' ? 'text-amber' : 'text-muted'
+                            }
+                          >
+                            {supportText(entry.clientSupport)}
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+                  <button
+                    onClick={() => void toggle(entry)}
+                    disabled={!stopped || busy}
+                    className="rounded-lg border border-line px-3 py-2 text-xs transition-colors hover:border-teal disabled:opacity-40"
+                  >
+                    {t(entry.enabled ? 'mods.disable' : 'mods.enable')}
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
+        </section>
+      )}
 
-      {supportsCatalog && (
+      {section === 'catalog' && (
         <section className="rounded-xl border border-line bg-panel p-4">
-          <h3 className="mb-3 text-sm font-medium">{t('mods.catalog')}</h3>
+          <div className="mb-3">
+            <h3 className="text-sm font-medium">{t('mods.catalog')}</h3>
+            <p className="mt-1 text-xs text-muted">{t('mods.catalogHint')}</p>
+          </div>
           <form className="flex gap-2" onSubmit={(event) => void search(event)}>
             <input
               value={query}
@@ -265,62 +382,93 @@ export default function ModsManagerTab({ server, status }: Props): JSX.Element {
             <button
               type="submit"
               disabled={busy}
-              className="rounded-lg bg-teal px-3 py-2 text-xs font-medium text-bg disabled:opacity-40"
+              className="flex min-w-24 items-center justify-center gap-2 rounded-lg bg-teal px-3 py-2 text-xs font-medium text-bg disabled:opacity-40"
             >
+              {busy && !loadingProjectId && !installingVersionId ? (
+                <span className="h-3.5 w-3.5 animate-spin rounded-full border-2 border-current border-r-transparent" />
+              ) : null}
               {t('mods.search')}
             </button>
           </form>
-          <div className="mt-3 space-y-2">
+          <div className="mt-4 grid gap-3 lg:grid-cols-2">
             {results.map((project) => (
-              <div key={project.project_id} className="rounded-lg border border-line p-3">
-                <div className="flex flex-wrap items-start justify-between gap-3">
-                  <div className="min-w-0">
-                    <div className="font-medium">{project.title}</div>
-                    <p className="mt-1 line-clamp-2 text-xs text-muted">{project.description}</p>
-                    <div className="mt-2 text-xs text-muted">
+              <article
+                key={project.project_id}
+                className="flex min-w-0 flex-col rounded-xl border border-line bg-panel-2/50 p-4 transition-colors hover:border-line/80"
+              >
+                <div className="flex min-w-0 items-start gap-3">
+                  <ProjectIcon
+                    key={project.icon_url ?? project.project_id}
+                    src={project.icon_url}
+                    title={project.title}
+                    size="large"
+                  />
+                  <div className="min-w-0 flex-1">
+                    <h4 className="truncate text-sm font-semibold">{project.title}</h4>
+                    <p className="mt-1 line-clamp-3 text-xs leading-5 text-muted">
+                      {project.description || t('mods.noDescription')}
+                    </p>
+                    <div className="mt-2 text-[11px] text-muted">
                       {t('mods.downloads').replace('{count}', project.downloads.toLocaleString())}
                     </div>
                   </div>
-                  <button
-                    onClick={() => void chooseProject(project)}
-                    disabled={!stopped || busy}
-                    className="rounded-md border border-line px-2 py-1 text-xs disabled:opacity-40"
-                  >
-                    {t('mods.versions')}
-                  </button>
                 </div>
+                <button
+                  onClick={() => void chooseProject(project)}
+                  disabled={!stopped || busy}
+                  className="mt-4 flex w-full items-center justify-center gap-2 rounded-lg border border-line px-3 py-2 text-xs transition-colors hover:border-teal disabled:opacity-40"
+                >
+                  {loadingProjectId === project.project_id && (
+                    <span className="h-3.5 w-3.5 animate-spin rounded-full border-2 border-current border-r-transparent" />
+                  )}
+                  {selectedProject?.project_id === project.project_id
+                    ? t('mods.hideVersions')
+                    : t('mods.versions')}
+                </button>
                 {selectedProject?.project_id === project.project_id && (
-                  <div className="mt-3 border-t border-line pt-3">
+                  <div className="mt-3 space-y-2 border-t border-line pt-3">
                     {versions.length === 0 ? (
                       <p className="text-xs text-muted">
-                        {busy ? t('mods.loadingVersions') : t('mods.noVersions')}
+                        {loadingProjectId === project.project_id
+                          ? t('mods.loadingVersions')
+                          : t('mods.noVersions')}
                       </p>
                     ) : (
-                      <div className="space-y-2">
-                        {versions.map((version) => (
-                          <div
-                            key={version.id}
-                            className="flex flex-wrap items-center justify-between gap-2"
-                          >
-                            <span className="text-xs">
-                              {version.version_number} · {version.loaders.join(', ')}
-                            </span>
-                            <button
-                              onClick={() => void install(version.id)}
-                              disabled={!stopped || busy}
-                              className="rounded-md bg-teal px-2 py-1 text-xs font-medium text-bg disabled:opacity-40"
-                            >
-                              {t('mods.install')}
-                            </button>
+                      versions.map((version) => (
+                        <div
+                          key={version.id}
+                          className="flex flex-wrap items-center justify-between gap-3 rounded-lg bg-panel p-2.5"
+                        >
+                          <div className="min-w-0">
+                            <div className="text-xs font-medium">{version.version_number}</div>
+                            <div className="mt-1 text-[11px] text-muted">
+                              {version.game_versions.join(', ')} · {version.loaders.join(', ')}
+                            </div>
                           </div>
-                        ))}
-                      </div>
+                          <button
+                            onClick={() => void install(version.id)}
+                            disabled={!stopped || busy}
+                            className="flex min-w-24 items-center justify-center gap-2 rounded-lg bg-teal px-3 py-2 text-xs font-medium text-bg disabled:opacity-40"
+                          >
+                            {installingVersionId === version.id && (
+                              <span className="h-3.5 w-3.5 animate-spin rounded-full border-2 border-current border-r-transparent" />
+                            )}
+                            {installingVersionId === version.id
+                              ? t('mods.installing')
+                              : t('mods.install')}
+                          </button>
+                        </div>
+                      ))
                     )}
                   </div>
                 )}
-              </div>
+              </article>
             ))}
-            {results.length === 0 && <p className="text-xs text-muted">{t('mods.searchHint')}</p>}
+            {results.length === 0 && (
+              <p className="col-span-full rounded-xl border border-dashed border-line px-4 py-10 text-center text-xs text-muted">
+                {hasSearched ? t('mods.noResults') : t('mods.searchHint')}
+              </p>
+            )}
           </div>
         </section>
       )}

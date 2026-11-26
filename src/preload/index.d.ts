@@ -2,7 +2,8 @@ import { ElectronAPI } from '@electron-toolkit/preload'
 
 declare global {
   type ServerStatus = 'stopped' | 'installing' | 'starting' | 'running' | 'stopping'
-  type CoreId = 'paper' | 'purpur' | 'folia' | 'velocity' | 'vanilla' | 'fabric' | 'forge' | 'neoforge'
+  type CoreId =
+    'paper' | 'purpur' | 'folia' | 'velocity' | 'vanilla' | 'fabric' | 'forge' | 'neoforge'
 
   interface AppSettings {
     language: 'ru' | 'en'
@@ -91,7 +92,71 @@ declare global {
     enabled: boolean
     kind: 'plugin' | 'mod'
     sha1: string
+    iconUrl: string | null
     clientSupport: ModClientSupport
+  }
+
+  interface TunnelPortMapping {
+    externalHost: string
+    externalPort: number
+    internalHost: string
+    internalPort: number
+    protocol: 'TCP' | 'UDP'
+  }
+
+  interface TunnelInvite {
+    id: string
+    protocol: 'tcp' | 'udp' | 'both'
+    remotePort: number
+    createdAt: number
+    active: boolean
+  }
+
+  interface TunnelRelayState {
+    status: 'stopped' | 'starting' | 'running' | 'stopping' | 'error'
+    error: string | null
+    bindPort: number | null
+    portStart: number | null
+    portEnd: number | null
+    maxInvites: number | null
+    maxConnections: number | null
+    bandwidthLimitMBps: number | null
+    metrics: {
+      clients: number
+      proxies: number
+      connections: number
+      trafficInBytes: number
+      trafficOutBytes: number
+      updatedAt: number | null
+      error: string | null
+    }
+    output: string[]
+    invites: TunnelInvite[]
+  }
+
+  interface TunnelClientState {
+    status: 'stopped' | 'starting' | 'running' | 'stopping' | 'error'
+    error: string | null
+    serverAddress: string | null
+    serverPort: number | null
+    protocol: 'tcp' | 'udp' | 'both' | null
+    remotePort: number | null
+    localPort: number | null
+    localAddress: string | null
+    useEncryption: boolean
+    useCompression: boolean
+    useProxyProtocol: boolean
+    localUdpPort: number | null
+    serverId: string | null
+    serverName: string | null
+    latencyMs: number | null
+    latencyError: boolean
+    output: string[]
+  }
+
+  interface TunnelFrpState {
+    relay: TunnelRelayState
+    client: TunnelClientState
   }
 
   interface ModrinthProject {
@@ -115,7 +180,6 @@ declare global {
     electron: ElectronAPI
     api: {
       settings: {
-
         get: () => Promise<AppSettings>
         set: (patch: Partial<AppSettings>) => Promise<AppSettings>
       }
@@ -147,7 +211,11 @@ declare global {
       }
       players: {
         list: (id: string) => Promise<PlayerLists>
-        action: (id: string, action: string, name?: string) => Promise<{ ok: boolean; server: string }>
+        action: (
+          id: string,
+          action: string,
+          name?: string
+        ) => Promise<{ ok: boolean; server: string }>
       }
       worlds: {
         list: (id: string) => Promise<WorldList>
@@ -175,11 +243,60 @@ declare global {
           id: string,
           versionId: string
         ) => Promise<{ installed: string[]; dependencies: number }>
+        installBedrockBridge: (
+          id: string,
+          useFloodgate: boolean
+        ) => Promise<{ installed: string[]; viaVersionInstalled: boolean }>
+        configureBedrockBridge: (
+          id: string,
+          bedrockPort: number,
+          authMode: 'online' | 'floodgate'
+        ) => Promise<{ port: number; authMode: 'online' | 'floodgate'; backupPath: string | null }>
         importPack: (
           id: string
         ) => Promise<{ cancelled: boolean; backupId?: string; files?: number }>
         exportMrpack: (id: string) => Promise<{ cancelled: boolean; path?: string }>
         exportServerPack: (id: string) => Promise<{ cancelled: boolean; path?: string }>
+      }
+      tunnels: {
+        externalIp: () => Promise<string>
+        checkPort: (port: number, shareAddress: boolean) => Promise<{ ip: string; online: boolean }>
+        mapPort: (port: number, allowRouterChange: boolean) => Promise<TunnelPortMapping>
+        unmapPort: (port: number) => Promise<void>
+        state: () => Promise<TunnelPortMapping[]>
+        frpState: () => Promise<TunnelFrpState>
+        startRelay: (options: {
+          bindPort: number
+          portStart: number
+          portEnd: number
+          maxInvites: number
+          maxConnections: number
+          bandwidthLimitMBps: number
+        }) => Promise<TunnelRelayState>
+        stopRelay: () => Promise<TunnelRelayState>
+        createInvite: (
+          host: string,
+          protocol: 'tcp' | 'udp' | 'both'
+        ) => Promise<TunnelInvite | null>
+        revokeInvite: (id: string) => Promise<TunnelRelayState>
+        importInvite: () => Promise<{
+          cancelled: boolean
+          serverAddress?: string
+          serverPort?: number
+          protocol?: 'tcp' | 'udp' | 'both'
+          remotePort?: number
+        }>
+        startClient: (options: {
+          localPort: number
+          localUdpPort?: number
+          serverId?: string | null
+          localAddress?: string
+          useEncryption?: boolean
+          useCompression?: boolean
+          useProxyProtocol?: boolean
+        }) => Promise<TunnelClientState>
+        stopClient: () => Promise<TunnelClientState>
+        onFrpState: (callback: (state: TunnelFrpState) => void) => () => void
       }
       versions: {
         list: (core: CoreId) => Promise<string[]>

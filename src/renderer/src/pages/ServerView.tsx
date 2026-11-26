@@ -14,11 +14,21 @@ interface Props {
   onBack: () => void
 }
 
-type Tab = 'overview' | 'players' | 'plugins' | 'world' | 'files' | 'launch' | 'scheduler' | 'settings'
+type Tab =
+  | 'overview'
+  | 'players'
+  | 'mods'
+  | 'plugins'
+  | 'world'
+  | 'files'
+  | 'launch'
+  | 'scheduler'
+  | 'settings'
 
 const TABS: Tab[] = [
   'overview',
   'players',
+  'mods',
   'plugins',
   'world',
   'files',
@@ -219,9 +229,14 @@ export default function ServerView({ server, onBack }: Props): JSX.Element {
   const canStart = status === 'stopped'
   const canStop = status === 'starting' || status === 'running'
   const live = status !== 'stopped'
-  const visibleTabs = TABS.filter(
-    (id) => server.core !== 'velocity' || (id !== 'players' && id !== 'world')
-  )
+  const modCore = ['fabric', 'forge', 'neoforge'].includes(server.core)
+  const pluginCore = ['paper', 'purpur', 'folia', 'velocity'].includes(server.core)
+  const visibleTabs = TABS.filter((id) => {
+    if (id === 'mods') return modCore
+    if (id === 'plugins') return pluginCore
+    if (server.core === 'velocity' && (id === 'players' || id === 'world')) return false
+    return true
+  })
 
   const quick: { label: string; cmd: string }[] = [
     { label: t('overview.save'), cmd: 'save-all' },
@@ -300,6 +315,7 @@ export default function ServerView({ server, onBack }: Props): JSX.Element {
         tab !== 'launch' &&
         tab !== 'players' &&
         tab !== 'plugins' &&
+        tab !== 'mods' &&
         tab !== 'world' && (
         <div className="mt-6 flex flex-1 items-center justify-center rounded-xl border border-dashed border-line text-sm text-muted">
           {t('tabs.soon')}
@@ -311,9 +327,9 @@ export default function ServerView({ server, onBack }: Props): JSX.Element {
           <PlayerManagerTab server={server} status={status} onlinePlayers={players} />
         </ErrorBoundary>
       )}
-      {tab === 'plugins' && (
+      {(tab === 'plugins' || tab === 'mods') && (
         <ErrorBoundary key={`${server.id}-mods`}>
-          <ModsManagerTab server={server} status={status} />
+          <ModsManagerTab server={server} status={status} kind={modCore ? 'mod' : 'plugin'} />
         </ErrorBoundary>
       )}
       {tab === 'world' && (

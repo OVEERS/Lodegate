@@ -4,10 +4,12 @@ import {
   existsSync,
   lstatSync,
   mkdirSync,
+  readFileSync,
   readdirSync,
   renameSync,
   rmSync,
-  statSync
+  statSync,
+  writeFileSync
 } from 'fs'
 import { basename, join, relative, resolve, sep } from 'path'
 import { randomUUID } from 'crypto'
@@ -17,10 +19,10 @@ import { createServerBackup } from './backups'
 import { extractZipEntries, readZipEntry, writeZip } from './archives'
 import { readServerPropertyValues } from './properties'
 import {
-  classifyModrinthHashes,
   downloadVerifiedFile,
   installModrinthVersion,
   listModrinthVersions,
+  lookupModrinthHashes,
   searchModrinth,
   sha1OfFile
 } from './modrinth'
@@ -33,6 +35,7 @@ interface ModEntry {
   enabled: boolean
   kind: 'plugin' | 'mod'
   sha1: string
+  iconUrl: string | null
   clientSupport: SideSupport
 }
 
@@ -540,6 +543,234 @@ async function localModSupport(file: string): Promise<SideSupport> {
   return 'unknown'
 }
 
+interface GeyserArtifact {
+  name: string
+  sha256: string
+}
+
+interface GeyserBuild {
+  project_id: string
+  downloads: Record<string, GeyserArtifact>
+}
+
+type BedrockAuthMode = 'online' | 'floodgate'
+
+function geyserPlatform(server: ServerConfig): 'spigot' | 'velocity' {
+  if (['paper', 'purpur', 'folia'].includes(server.core)) return 'spigot'
+  if (server.core === 'velocity') return 'velocity'
+  throw new Error('GEYSER_UNSUPPORTED_CORE')
+}
+
+async function getGeyserBuild(projectId: 'geyser' | 'floodgate'): Promise<GeyserBuild> {
+  const response = await fetch(
+    `https://download.geysermc.org/v2/projects/${projectId}/versions/latest/builds/latest`,
+    {
+      headers: { 'User-Agent': 'Lodegate/1.0' },
+      signal: AbortSignal.timeout(20000)
+    }
+  )
+  if (!response.ok) throw new Error('GEYSER_DOWNLOAD_FAILED')
+  const value: unknown = await response.json()
+  if (!isRecord(value) || value.project_id !== projectId || !isRecord(value.downloads)) {
+    throw new Error('GEYSER_DOWNLOAD_FAILED')
+  }
+  const downloads: Record<string, GeyserArtifact> = {}
+  for (const [platform, item] of Object.entries(value.downloads)) {
+    if (
+      isRecord(item) &&
+      typeof item.name === 'string' &&
+      basename(item.name) === item.name &&
+      /^[a-f0-9]{64}$/i.test(String(item.sha256))
+    ) {
+      downloads[platform] = { name: item.name, sha256: String(item.sha256) }
+    }
+  }
+  return { project_id: projectId, downloads }
+}
+
+function ensurePluginDirectory(server: ServerConfig): string {
+  const directory = join(server.dir, 'plugins')
+  if (pathExists(directory)) {
+    const stats = lstatSync(directory)
+    if (stats.isSymbolicLink() || !stats.isDirectory()) {
+      throw new Error('GEYSER_UNSAFE_PLUGIN_DIRECTORY')
+    }
+  } else {
+    mkdirSync(directory, { recursive: true })
+  }
+  return directory
+}
+
+function pluginPresent(directory: string, prefix: string): boolean {
+  return readdirSync(directory, { withFileTypes: true }).some(
+    (entry) =>
+      entry.name.toLowerCase().startsWith(prefix.toLowerCase()) &&
+      (entry.isFile() || entry.isDirectory()) &&
+      !entry.isSymbolicLink()
+  )
+}
+
+async function installBedrockBridge(
+  server: ServerConfig,
+  useFloodgate: boolean
+): Promise<{ installed: string[]; viaVersionInstalled: boolean }> {
+  const platform = geyserPlatform(server)
+  const directory = ensurePluginDirectory(server)
+  if (pluginPresent(directory, 'geyser')) throw new Error('GEYSER_ALREADY_INSTALLED')
+  if (useFloodgate && pluginPresent(directory, 'floodgate')) {
+    throw new Error('GEYSER_ALREADY_INSTALLED')
+  }
+
+  const [geyser, floodgate] = await Promise.all([
+    getGeyserBuild('geyser'),
+    useFloodgate ? getGeyserBuild('floodgate') : Promise.resolve(null)
+  ])
+  const geyserArtifact = geyser.downloads[platform]
+  const floodgateArtifact = floodgate?.downloads[platform]
+  if (!geyserArtifact || (floodgate && !floodgateArtifact)) {
+    throw new Error('GEYSER_UNSUPPORTED_PLATFORM')
+  }
+  const artifacts: { project: string; artifact: GeyserArtifact }[] = [
+    { project: 'geyser', artifact: geyserArtifact },
+    ...(floodgateArtifact ? [{ project: 'floodgate', artifact: floodgateArtifact }] : [])
+  ]
+  if (artifacts.some(({ artifact }) => pathExists(join(directory, artifact.name)))) {
+    throw new Error('GEYSER_ALREADY_INSTALLED')
+  }
+
+  const stage = join(directory, `.lodegate-geyser-${randomUUID()}`)
+  mkdirSync(stage)
+  const downloaded: { path: string; artifact: GeyserArtifact }[] = []
+  const installedPaths: string[] = []
+  let viaVersionInstalled = false
+  try {
+    for (const { project, artifact } of artifacts) {
+      const path = join(stage, artifact.name)
+      await downloadVerifiedFile(
+        `https://download.geysermc.org/v2/projects/${project}/versions/latest/builds/latest/downloads/${platform}`,
+        path,
+        { sha256: artifact.sha256 },
+        artifact.name
+      )
+      downloaded.push({ path, artifact })
+    }
+
+    if (
+      server.mcVersion !== '26.3' &&
+      !readdirSync(directory).some((name) => /^viaversion.*\.jar(?:\.disabled)?$/i.test(name))
+    ) {
+      const versions = await listModrinthVersions(server, 'P1OZGk5p')
+      if (versions.length === 0) throw new Error('GEYSER_VIAVERSION_UNAVAILABLE')
+      await installModrinthVersion(server, versions[0].id)
+      viaVersionInstalled = true
+    }
+
+    for (const { path, artifact } of downloaded) {
+      const target = join(directory, artifact.name)
+      if (pathExists(target)) throw new Error('GEYSER_ALREADY_INSTALLED')
+      renameSync(path, target)
+      installedPaths.push(target)
+    }
+    return {
+      installed: installedPaths.map((path) => basename(path)),
+      viaVersionInstalled
+    }
+  } catch (error) {
+    for (const path of installedPaths) rmSync(path, { force: true })
+    throw error
+  } finally {
+    rmSync(stage, { recursive: true, force: true })
+  }
+}
+
+function setYamlSetting(contents: string, sectionName: string, key: string, value: string): string {
+  const lines = contents.split(/\r?\n/)
+  const sectionPattern = new RegExp(`^(\\s*)${sectionName}:\\s*(?:#.*)?$`)
+  const sectionIndexes = lines.reduce<number[]>((found, line, index) => {
+    if (sectionPattern.test(line)) found.push(index)
+    return found
+  }, [])
+  if (sectionIndexes.length !== 1) throw new Error('GEYSER_CONFIG_UNSUPPORTED')
+  const sectionIndex = sectionIndexes[0]
+  const sectionIndent = lines[sectionIndex].match(/^\s*/)?.[0].length ?? 0
+  let sectionEnd = lines.length
+  for (let index = sectionIndex + 1; index < lines.length; index++) {
+    const line = lines[index]
+    if (!line.trim() || line.trimStart().startsWith('#')) continue
+    const indent = line.match(/^\s*/)?.[0].length ?? 0
+    if (indent <= sectionIndent) {
+      sectionEnd = index
+      break
+    }
+  }
+
+  const keyPattern = new RegExp(`^(\\s*)${key}:\\s*(.*)$`)
+  const keyIndexes: number[] = []
+  for (let index = sectionIndex + 1; index < sectionEnd; index++) {
+    const match = lines[index].match(keyPattern)
+    if (match && match[1].length === sectionIndent + 2) keyIndexes.push(index)
+  }
+  if (keyIndexes.length > 1) throw new Error('GEYSER_CONFIG_UNSUPPORTED')
+  const yamlValue = /^[A-Za-z0-9_-]+$/.test(value) ? value : JSON.stringify(value)
+  if (keyIndexes.length === 1) {
+    const index = keyIndexes[0]
+    const match = lines[index].match(new RegExp(`^(\\s*${key}:\\s*)([^#]*?)(\\s+#.*)?$`))
+    if (!match) throw new Error('GEYSER_CONFIG_UNSUPPORTED')
+    lines[index] = `${match[1]}${yamlValue}${match[3] ?? ''}`
+  } else {
+    lines.splice(sectionEnd, 0, `${' '.repeat(sectionIndent + 2)}${key}: ${yamlValue}`)
+  }
+  return lines.join(contents.includes('\r\n') ? '\r\n' : '\n')
+}
+
+function configureBedrockBridge(
+  server: ServerConfig,
+  portValue: unknown,
+  authModeValue: unknown
+): { port: number; authMode: BedrockAuthMode; backupPath: string | null } {
+  const platform = geyserPlatform(server)
+  if (
+    typeof portValue !== 'number' ||
+    !Number.isInteger(portValue) ||
+    portValue < 1024 ||
+    portValue > 65535
+  ) {
+    throw new Error('INVALID_GEYSER_PORT')
+  }
+  if (authModeValue !== 'online' && authModeValue !== 'floodgate') {
+    throw new Error('INVALID_GEYSER_AUTH_MODE')
+  }
+  const authMode = authModeValue
+  const plugins = ensurePluginDirectory(server)
+  const geyserName = platform === 'velocity' ? 'Geyser-Velocity' : 'Geyser-Spigot'
+  const configPath = join(plugins, geyserName, 'config.yml')
+  if (!pathExists(configPath)) throw new Error('GEYSER_CONFIG_NOT_FOUND')
+  const configStats = lstatSync(configPath)
+  if (configStats.isSymbolicLink() || !configStats.isFile() || configStats.size > 2 * 1024 * 1024) {
+    throw new Error('GEYSER_CONFIG_UNSUPPORTED')
+  }
+  if (
+    authMode === 'floodgate' &&
+    !readdirSync(plugins).some((name) => /^floodgate.*\.jar$/i.test(name))
+  ) {
+    throw new Error('GEYSER_FLOODGATE_REQUIRED')
+  }
+
+  const contents = readFileSync(configPath, 'utf8')
+  const updated = [
+    ['bedrock', 'port', String(portValue)],
+    ['bedrock', 'transport', 'nethernet'],
+    ['bedrock', 'clone-remote-port', 'false'],
+    ['remote', 'auth-type', authMode]
+  ].reduce((text, [section, key, value]) => setYamlSetting(text, section, key, value), contents)
+  if (updated === contents) return { port: portValue, authMode, backupPath: null }
+
+  const backupPath = `${configPath}.lodegate-${randomUUID()}.bak`
+  copyFileSync(configPath, backupPath)
+  writeFileSync(configPath, updated, 'utf8')
+  return { port: portValue, authMode, backupPath }
+}
+
 function registerModsIpc(): void {
   ipcMain.handle(
     'mods:list',
@@ -572,15 +803,19 @@ function registerModsIpc(): void {
           enabled: file.enabled,
           kind,
           sha1,
+          iconUrl: null,
           clientSupport: kind === 'plugin' ? 'server-compatible' : await localModSupport(file.path)
         })
       }
-      const unknownEntries = entries.filter((entry) => entry.clientSupport === 'unknown')
-      if (kind === 'mod' && unknownEntries.length) {
+      if (entries.length) {
         try {
-          const sides = await classifyModrinthHashes(unknownEntries.map((entry) => entry.sha1))
-          for (const entry of unknownEntries) {
-            entry.clientSupport = sides.get(entry.sha1.toLowerCase()) ?? 'unknown'
+          const info = await lookupModrinthHashes(entries.map((entry) => entry.sha1))
+          for (const entry of entries) {
+            const project = info.get(entry.sha1.toLowerCase())
+            entry.iconUrl = project?.iconUrl ?? null
+            if (kind === 'mod' && entry.clientSupport === 'unknown') {
+              entry.clientSupport = project?.clientSupport ?? 'unknown'
+            }
           }
         } catch (error) {
           analysisError = error instanceof Error ? error.message : String(error)
@@ -631,6 +866,16 @@ function registerModsIpc(): void {
     if (typeof versionId !== 'string') throw new Error('Некорректная версия Modrinth')
     return installModrinthVersion(server, versionId)
   })
+
+  ipcMain.handle('mods:bedrock:install', (_event, id: string, useFloodgate: unknown) => {
+    const server = getServer(id)
+    if (typeof useFloodgate !== 'boolean') throw new Error('INVALID_GEYSER_AUTH_MODE')
+    return installBedrockBridge(server, useFloodgate)
+  })
+
+  ipcMain.handle('mods:bedrock:configure', (_event, id: string, port: unknown, authMode: unknown) =>
+    configureBedrockBridge(getServer(id), port, authMode)
+  )
 
   ipcMain.handle('mods:pack:import', (_event, id: string) => importPack(getServer(id)))
   ipcMain.handle('mods:pack:export', (_event, id: string) => exportMrpack(getServer(id)))

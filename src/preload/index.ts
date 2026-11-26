@@ -1,6 +1,55 @@
 import { contextBridge, ipcRenderer } from 'electron'
 import { electronAPI } from '@electron-toolkit/preload'
 
+interface TunnelFrpStatePayload {
+  relay: {
+    status: 'stopped' | 'starting' | 'running' | 'stopping' | 'error'
+    error: string | null
+    bindPort: number | null
+    portStart: number | null
+    portEnd: number | null
+    maxInvites: number | null
+    maxConnections: number | null
+    bandwidthLimitMBps: number | null
+    metrics: {
+      clients: number
+      proxies: number
+      connections: number
+      trafficInBytes: number
+      trafficOutBytes: number
+      updatedAt: number | null
+      error: string | null
+    }
+    output: string[]
+    invites: {
+      id: string
+      protocol: 'tcp' | 'udp' | 'both'
+      remotePort: number
+      createdAt: number
+      active: boolean
+    }[]
+  }
+  client: {
+    status: 'stopped' | 'starting' | 'running' | 'stopping' | 'error'
+    error: string | null
+    serverAddress: string | null
+    serverPort: number | null
+    protocol: 'tcp' | 'udp' | 'both' | null
+    remotePort: number | null
+    localPort: number | null
+    localAddress: string | null
+    useEncryption: boolean
+    useCompression: boolean
+    useProxyProtocol: boolean
+    localUdpPort: number | null
+    serverId: string | null
+    serverName: string | null
+    latencyMs: number | null
+    latencyError: boolean
+    output: string[]
+  }
+}
+
 function subscribe<T>(channel: string, callback: (data: T) => void): () => void {
   const listener = (_e: unknown, data: T): void => callback(data)
   ipcRenderer.on(channel, listener)
@@ -25,8 +74,7 @@ const api = {
   backups: {
     list: (id: string) => ipcRenderer.invoke('backup:list', id),
     create: (id: string) => ipcRenderer.invoke('backup:create', id),
-    restore: (id: string, backupId: string) =>
-      ipcRenderer.invoke('backup:restore', id, backupId),
+    restore: (id: string, backupId: string) => ipcRenderer.invoke('backup:restore', id, backupId),
     clone: (id: string, name: string) => ipcRenderer.invoke('server:clone', id, name)
   },
   players: {
@@ -55,9 +103,48 @@ const api = {
       ipcRenderer.invoke('modrinth:versions', id, projectId),
     install: (id: string, versionId: string) =>
       ipcRenderer.invoke('modrinth:install', id, versionId),
+    installBedrockBridge: (id: string, useFloodgate: boolean) =>
+      ipcRenderer.invoke('mods:bedrock:install', id, useFloodgate),
+    configureBedrockBridge: (id: string, bedrockPort: number, authMode: 'online' | 'floodgate') =>
+      ipcRenderer.invoke('mods:bedrock:configure', id, bedrockPort, authMode),
     importPack: (id: string) => ipcRenderer.invoke('mods:pack:import', id),
     exportMrpack: (id: string) => ipcRenderer.invoke('mods:pack:export', id),
     exportServerPack: (id: string) => ipcRenderer.invoke('mods:serverpack:export', id)
+  },
+  tunnels: {
+    externalIp: () => ipcRenderer.invoke('tunnels:externalIp'),
+    checkPort: (port: number, shareAddress: boolean) =>
+      ipcRenderer.invoke('tunnels:checkPort', port, shareAddress),
+    mapPort: (port: number, allowRouterChange: boolean) =>
+      ipcRenderer.invoke('tunnels:mapPort', port, allowRouterChange),
+    unmapPort: (port: number) => ipcRenderer.invoke('tunnels:unmapPort', port),
+    state: () => ipcRenderer.invoke('tunnels:state'),
+    frpState: () => ipcRenderer.invoke('tunnels:frpState'),
+    startRelay: (options: {
+      bindPort: number
+      portStart: number
+      portEnd: number
+      maxInvites: number
+      maxConnections: number
+      bandwidthLimitMBps: number
+    }) => ipcRenderer.invoke('tunnels:relayStart', options),
+    stopRelay: () => ipcRenderer.invoke('tunnels:relayStop'),
+    createInvite: (host: string, protocol: 'tcp' | 'udp' | 'both') =>
+      ipcRenderer.invoke('tunnels:inviteCreate', host, protocol),
+    revokeInvite: (id: string) => ipcRenderer.invoke('tunnels:inviteRevoke', id),
+    importInvite: () => ipcRenderer.invoke('tunnels:inviteImport'),
+    startClient: (options: {
+      localPort: number
+      localUdpPort?: number
+      serverId?: string | null
+      localAddress?: string
+      useEncryption?: boolean
+      useCompression?: boolean
+      useProxyProtocol?: boolean
+    }) => ipcRenderer.invoke('tunnels:clientStart', options),
+    stopClient: () => ipcRenderer.invoke('tunnels:clientStop'),
+    onFrpState: (callback: (state: TunnelFrpStatePayload) => void) =>
+      subscribe('tunnels:frpState', callback)
   },
   versions: {
     list: (core: string) => ipcRenderer.invoke('versions:list', core),

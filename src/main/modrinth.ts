@@ -37,12 +37,17 @@ export interface ModrinthVersionChoice {
   loaders: string[]
 }
 
+export interface ModrinthHashInfo {
+  clientSupport: 'client-only' | 'server-compatible' | 'unknown'
+  iconUrl: string | null
+}
+
 interface ModrinthFile {
   filename: string
   url: string
   primary?: boolean
   size?: number
-  hashes?: { sha1?: string; sha512?: string }
+  hashes?: { sha1?: string; sha256?: string; sha512?: string }
 }
 
 interface ModrinthVersion {
@@ -61,6 +66,16 @@ interface ModrinthVersion {
 
 function requestHeaders(): HeadersInit {
   return { 'User-Agent': USER_AGENT, Accept: 'application/json' }
+}
+
+function safeIconUrl(value: string | null | undefined): string | null {
+  if (!value) return null
+  try {
+    const url = new URL(value)
+    return url.protocol === 'https:' && url.hostname === 'cdn.modrinth.com' ? url.toString() : null
+  } catch {
+    return null
+  }
 }
 
 async function getJson<T>(url: string): Promise<T> {
@@ -231,12 +246,12 @@ async function sha1File(file: string): Promise<string> {
 export async function downloadVerifiedFile(
   fileUrl: string,
   target: string,
-  hashes?: { sha1?: string; sha512?: string },
+  hashes?: { sha1?: string; sha256?: string; sha512?: string },
   fileName = basename(new URL(fileUrl).pathname)
 ): Promise<void> {
   const url = new URL(fileUrl)
   if (url.protocol !== 'https:') throw new Error('Modrinth вернул небезопасную ссылку на файл')
-  if (!hashes?.sha1 && !hashes?.sha512) {
+  if (!hashes?.sha1 && !hashes?.sha256 && !hashes?.sha512) {
     throw new Error(`Для файла ${fileName} не указана контрольная сумма`)
   }
   const response = await fetch(url, {
@@ -253,6 +268,7 @@ export async function downloadVerifiedFile(
   if (declaredSize > MAX_MOD_BYTES) throw new Error(`Файл ${fileName} превышает 512 МБ`)
   const temporary = `${target}.part`
   const hash = createHash('sha1')
+  const sha256 = hashes.sha256 ? createHash('sha256') : null
   let received = 0
   const hashing = new Transform({
     transform(chunk: Buffer, _encoding, callback) {
@@ -262,6 +278,7 @@ export async function downloadVerifiedFile(
         return
       }
       hash.update(chunk)
+      sha256?.update(chunk)
       callback(null, chunk)
     }
   })
@@ -269,6 +286,9 @@ export async function downloadVerifiedFile(
     await pipeline(Readable.fromWeb(response.body as never), hashing, createWriteStream(temporary))
     const actualHash = hash.digest('hex')
     if (hashes?.sha1 && actualHash.toLowerCase() !== hashes.sha1.toLowerCase()) {
+      throw new Error(`Контрольная сумма ${fileName} не совпадает`)
+    }
+    if (hashes?.sha256 && sha256?.digest('hex').toLowerCase() !== hashes.sha256.toLowerCase()) {
       throw new Error(`Контрольная сумма ${fileName} не совпадает`)
     }
     if (hashes?.sha512) {
@@ -377,11 +397,13 @@ export async function installModrinthVersion(
   }
 }
 
-export async function classifyModrinthHashes(
+export async function lookupModrinthHashes(
   hashes: string[]
-): Promise<Map<string, 'client-only' | 'server-compatible' | 'unknown'>> {
-  const result = new Map<string, 'client-only' | 'server-compatible' | 'unknown'>()
-  for (const hash of hashes) result.set(hash, 'unknown')
+): Promise<Map<string, ModrinthHashInfo>> {
+  const result = new Map<string, ModrinthHashInfo>()
+  for (const hash of hashes) {
+    result.set(hash.toLowerCase(), { clientSupport: 'unknown', iconUrl: null })
+  }
   for (let offset = 0; offset < hashes.length; offset += 100) {
     const batch = hashes.slice(offset, offset + 100)
     const response = await fetch(`${API}/version_files`, {
@@ -396,28 +418,44 @@ export async function classifyModrinthHashes(
     const versions = (await response.json()) as Record<string, ModrinthVersion>
     const entries = Object.entries(versions)
     const projectIds = [...new Set(entries.map(([, version]) => version.project_id))]
-    const projectSides = new Map<string, string>()
+    const projectInfo = new Map<string, { side: string; iconUrl: string | null }>()
     for (let index = 0; index < projectIds.length; index += 6) {
       const batchIds = projectIds.slice(index, index + 6)
       const projects = await Promise.all(
         batchIds.map((id) =>
-          getJson<{ id: string; server_side?: string }>(`${API}/project/${encodeURIComponent(id)}`)
+          getJson<{ id: string; server_side?: string; icon_url?: string | null }>(
+            `${API}/project/${encodeURIComponent(id)}`
+          )
         )
       )
-      for (const project of projects) projectSides.set(project.id, project.server_side ?? 'unknown')
+      for (const project of projects) {
+        projectInfo.set(project.id, {
+          side: project.server_side ?? 'unknown',
+          iconUrl: safeIconUrl(project.icon_url)
+        })
+      }
     }
     for (const [hash, version] of entries) {
-      result.set(
-        hash.toLowerCase(),
-        projectSides.get(version.project_id) === 'unsupported'
-          ? 'client-only'
-          : projectSides.has(version.project_id)
-            ? 'server-compatible'
-            : 'unknown'
-      )
+      const project = projectInfo.get(version.project_id)
+      result.set(hash.toLowerCase(), {
+        clientSupport:
+          project?.side === 'unsupported'
+            ? 'client-only'
+            : project
+              ? 'server-compatible'
+              : 'unknown',
+        iconUrl: project?.iconUrl ?? null
+      })
     }
   }
   return result
+}
+
+export async function classifyModrinthHashes(
+  hashes: string[]
+): Promise<Map<string, 'client-only' | 'server-compatible' | 'unknown'>> {
+  const info = await lookupModrinthHashes(hashes)
+  return new Map([...info].map(([hash, value]) => [hash, value.clientSupport]))
 }
 
 export async function sha1OfFile(file: string): Promise<string> {

@@ -1,11 +1,13 @@
 import { useI18n } from '../i18n/I18nProvider'
+import type { ReactElement } from 'react'
+import { TunnelsPage as DirectTunnelsPage } from './TunnelsPage'
 
 interface PlaceholderProps {
   titleKey: string
   descriptionKey: string
 }
 
-function Placeholder({ titleKey, descriptionKey }: PlaceholderProps) {
+function Placeholder({ titleKey, descriptionKey }: PlaceholderProps): ReactElement {
   const { t } = useI18n()
   return (
     <div className="flex h-full flex-col p-8">
@@ -18,10 +20,10 @@ function Placeholder({ titleKey, descriptionKey }: PlaceholderProps) {
   )
 }
 
-export function TunnelsPage() {
-  return <Placeholder titleKey="tunnels.title" descriptionKey="tunnels.description" />
+export function TunnelsPage(): ReactElement {
+  return <DirectTunnelsPage />
 }
 
-export function ServersPage() {
+export function ServersPage(): ReactElement {
   return <Placeholder titleKey="servers.title" descriptionKey="servers.description" />
 }
