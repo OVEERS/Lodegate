@@ -9,7 +9,6 @@ import { listInstalledJava } from './java'
 import type { ServerStatus } from './types'
 import { recordPlayerEvent } from './playerHistory'
 
-
 interface Stats {
   ramMb: number
   cpu: number
@@ -41,6 +40,13 @@ const MAX_AUTO_RESTARTS = 3
 const RESTART_DELAY_MS = 5000
 const STABLE_UPTIME_MS = 5 * 60 * 1000
 const CORES = cpus().length
+const ANSI_ESCAPE = String.fromCharCode(27)
+const ANSI_BEL = String.fromCharCode(7)
+const ANSI_CSI_PATTERN = new RegExp(`${ANSI_ESCAPE}\\[[0-?]*[ -/]*[@-~]`, 'g')
+const ANSI_OSC_PATTERN = new RegExp(
+  `${ANSI_ESCAPE}\\][^${ANSI_BEL}]*(?:${ANSI_BEL}|${ANSI_ESCAPE}\\\\)`,
+  'g'
+)
 let quitting = false
 
 export function isServerActive(id: string): boolean {
@@ -64,11 +70,17 @@ function sendPlayers(id: string): void {
   sendAll('server:players', { id, players: r ? [...r.players] : [] })
 }
 
+function stripAnsiCodes(text: string): string {
+  return text.replace(ANSI_CSI_PATTERN, '').replace(ANSI_OSC_PATTERN, '')
+}
+
 function pushLog(id: string, text: string): void {
   const r = running.get(id)
   const log = r?.log ?? lastLogs.get(id) ?? []
   if (!r) lastLogs.set(id, log)
-  const lines = text.split(/\r?\n/).filter((l) => l.length > 0)
+  const lines = stripAnsiCodes(text)
+    .split(/\r?\n/)
+    .filter((l) => l.length > 0)
   for (const line of lines) {
     log.push(line)
     if (log.length > MAX_LOG_LINES) log.shift()
@@ -241,28 +253,33 @@ export function startServer(id: string): void {
   const onData = (data: Buffer): void => {
     const text = data.toString('utf-8')
     const current = running.get(id)
-    if (current) {
-      const lines = (current.outputBuffer + text).split(/\r?\n/)
-      current.outputBuffer = lines.pop() ?? ''
-      for (const line of lines) {
-        const tpsLine = line.match(/TPS from last 1m,\s*5m,\s*15m:\s*([\d.]+)/i)
-        const tps = tpsLine ? Number(tpsLine[1]) : NaN
-        if (Number.isFinite(tps)) {
-          current.stats = { ...current.stats, tps }
-          sendAll('server:stats', { id, ...current.stats })
-        }
+    if (!current) {
+      pushLog(id, text)
+      return
+    }
+
+    const lines = (current.outputBuffer + text).split(/\r?\n/)
+    current.outputBuffer = lines.pop() ?? ''
+    for (const rawLine of lines) {
+      const line = stripAnsiCodes(rawLine)
+      const tpsLine = line.match(/TPS from last 1m,\s*5m,\s*15m:\s*([\d.]+)/i)
+      const tps = tpsLine ? Number(tpsLine[1]) : NaN
+      if (Number.isFinite(tps)) {
+        current.stats = { ...current.stats, tps }
+        sendAll('server:stats', { id, ...current.stats })
       }
+
+      pushLog(id, line)
+      if (
+        server.core !== 'velocity' &&
+        !portWarningReported &&
+        /FAILED TO BIND TO PORT|Address already in use: bind/i.test(line)
+      ) {
+        portWarningReported = true
+        pushLog(id, `[Lodegate] PORT_IN_USE:${readServerPort(server.dir)}`)
+      }
+      if (/\bDone \(/.test(line)) setStatus(id, 'running')
     }
-    pushLog(id, text)
-    if (
-      server.core !== 'velocity' &&
-      !portWarningReported &&
-      /FAILED TO BIND TO PORT|Address already in use: bind/i.test(text)
-    ) {
-      portWarningReported = true
-      pushLog(id, `[Lodegate] PORT_IN_USE:${readServerPort(server.dir)}`)
-    }
-    if (/\bDone \(/.test(text)) setStatus(id, 'running')
   }
   proc.stdout.on('data', onData)
   proc.stderr.on('data', onData)
@@ -272,8 +289,12 @@ export function startServer(id: string): void {
   })
 
   proc.on('close', (code) => {
-    pushLog(id, `[Lodegate] Процесс завершён, код ${code}`)
     const r = running.get(id)
+    if (r?.outputBuffer) {
+      pushLog(id, r.outputBuffer)
+      r.outputBuffer = ''
+    }
+    pushLog(id, `[Lodegate] Процесс завершён, код ${code}`)
     if (r?.timer) clearInterval(r.timer)
     if (r?.tpsTimer) clearInterval(r.tpsTimer)
     if (r) lastLogs.set(id, r.log)
@@ -312,7 +333,10 @@ export function startServer(id: string): void {
           try {
             startServer(id)
           } catch (e) {
-            pushLog(id, `[Lodegate] Автоперезапуск не удался: ${e instanceof Error ? e.message : e}`)
+            pushLog(
+              id,
+              `[Lodegate] Автоперезапуск не удался: ${e instanceof Error ? e.message : e}`
+            )
           }
         }, RESTART_DELAY_MS)
       )
@@ -404,7 +428,7 @@ export function registerRunnerIpc(): void {
     }
   })
 
-    ipcMain.handle('server:eulaStatus', (_e, id: string) => {
+  ipcMain.handle('server:eulaStatus', (_e, id: string) => {
     const server = loadServers().find((s) => s.id === id)
     if (!server) return false
     if (server.core === 'velocity') return true
@@ -432,7 +456,7 @@ export function registerRunnerIpc(): void {
       if (!server) return ''
       const launch = sanitizeLaunch(raw as never)
       const java = resolveJava(server.javaPath, launch) ?? 'java'
-            return formatCommand(java, buildLaunchArgs(minRamMb, maxRamMb, launch, targetOf(server)))
+      return formatCommand(java, buildLaunchArgs(minRamMb, maxRamMb, launch, targetOf(server)))
     }
   )
 

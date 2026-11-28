@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import type { JSX } from 'react'
 import { useI18n } from '../i18n/I18nProvider'
 import ServerSettingsTab from './ServerSettingsTab'
@@ -48,9 +48,7 @@ const statusColor: Record<ServerStatus, string> = {
 function localizeRunnerMessage(message: string, t: (key: string) => string): string {
   const conflict = message.match(/^PORT_CONFLICT:(\d+):(.*)$/)
   if (conflict) {
-    return t('console.portConflict')
-      .replace('{port}', conflict[1])
-      .replace('{server}', conflict[2])
+    return t('console.portConflict').replace('{port}', conflict[1]).replace('{server}', conflict[2])
   }
   const occupied = message.match(/^\[Lodegate\] PORT_IN_USE:(\d+)$/)
   if (occupied) return t('console.portInUse').replace('{port}', occupied[1])
@@ -63,6 +61,185 @@ function StatCard({ label, value }: { label: string; value: string }): JSX.Eleme
       <div className="text-xs text-muted">{label}</div>
       <div className="mt-2 text-xl font-semibold">{value}</div>
     </div>
+  )
+}
+
+function formatConnectionEndpoint(host: string, port: number): string {
+  return host.includes(':') ? `[${host}]:${port}` : `${host}:${port}`
+}
+
+async function readConnectionPort(server: ServerConfig): Promise<number> {
+  if (server.core === 'velocity') {
+    const config = await window.api.files.read(server.id, 'velocity.toml')
+    if (!config.ok || config.kind !== 'text' || !config.content) {
+      throw new Error('VELOCITY_CONFIG_UNAVAILABLE')
+    }
+    const bind = config.content.match(/^\s*bind\s*=\s*["']([^"']+)["']/m)?.[1]
+    const value = bind?.match(/:(\d+)$/)?.[1]
+    const port = Number(value)
+    if (!value || !Number.isInteger(port) || port < 1 || port > 65535) {
+      throw new Error('SERVER_PORT_INVALID')
+    }
+    return port
+  }
+
+  const properties = await window.api.props.read(server.id)
+  const value = properties.values['server-port'] ?? '25565'
+  const port = Number(value)
+  if (
+    !properties.exists ||
+    !/^\d+$/.test(value) ||
+    !Number.isInteger(port) ||
+    port < 1 ||
+    port > 65535
+  ) {
+    throw new Error('SERVER_PORT_INVALID')
+  }
+  return port
+}
+
+function ServerConnectionCard({ server }: { server: ServerConfig }): JSX.Element {
+  const { t } = useI18n()
+  const [publicIp, setPublicIp] = useState<string | null>(null)
+  const [serverPort, setServerPort] = useState<number | null>(null)
+  const [client, setClient] = useState<TunnelClientState | null>(null)
+  const [loading, setLoading] = useState(true)
+  const [error, setError] = useState('')
+  const [copied, setCopied] = useState(false)
+  const relayClient = client?.status === 'running' && client.serverId === server.id ? client : null
+  const boundRelay = relayClient !== null
+  const relayEndpoint =
+    relayClient?.remotePort && relayClient.publicAddress
+      ? formatConnectionEndpoint(relayClient.publicAddress, relayClient.remotePort)
+      : null
+  const directEndpoint =
+    publicIp && serverPort ? formatConnectionEndpoint(publicIp, serverPort) : null
+  const endpoint = boundRelay ? relayEndpoint : directEndpoint
+
+  const readEndpointInfo = useCallback(async (): Promise<{
+    ip: string | null
+    port: number | null
+    client: TunnelClientState
+  }> => {
+    const [state, directInfo] = await Promise.all([
+      window.api.tunnels.frpState(),
+      Promise.allSettled([window.api.tunnels.externalIp(), readConnectionPort(server)])
+    ])
+    const [ipResult, portResult] = directInfo
+    return {
+      ip: ipResult.status === 'fulfilled' ? ipResult.value : null,
+      port: portResult.status === 'fulfilled' ? portResult.value : null,
+      client: state.client
+    }
+  }, [server])
+
+  const applyEndpointInfo = useCallback(
+    (info: Awaited<ReturnType<typeof readEndpointInfo>>): void => {
+      setPublicIp(info.ip)
+      setServerPort(info.port)
+      setClient(info.client)
+      const tunnelHasPublicEndpoint =
+        info.client.status === 'running' &&
+        info.client.serverId === server.id &&
+        !!info.client.publicAddress &&
+        !!info.client.remotePort
+      setError(
+        !tunnelHasPublicEndpoint && (!info.ip || !info.port)
+          ? t('console.serverEndpointUnavailable')
+          : ''
+      )
+    },
+    [server.id, t]
+  )
+
+  async function refresh(): Promise<void> {
+    setLoading(true)
+    setError('')
+    try {
+      const info = await readEndpointInfo()
+      applyEndpointInfo(info)
+    } catch {
+      setError(t('console.serverEndpointUnavailable'))
+    } finally {
+      setLoading(false)
+    }
+  }
+
+  useEffect(() => {
+    let active = true
+    const unsubscribe = window.api.tunnels.onFrpState((state) => {
+      if (active) setClient(state.client)
+    })
+    async function loadInitialInfo(): Promise<void> {
+      try {
+        const info = await readEndpointInfo()
+        if (!active) return
+        applyEndpointInfo(info)
+      } catch {
+        if (active) setError(t('console.serverEndpointUnavailable'))
+      } finally {
+        if (active) setLoading(false)
+      }
+    }
+    void loadInitialInfo()
+    return () => {
+      active = false
+      unsubscribe()
+    }
+  }, [readEndpointInfo, applyEndpointInfo, t])
+
+  async function copyEndpoint(): Promise<void> {
+    if (!endpoint) return
+    setError('')
+    try {
+      await window.api.tunnels.copyText(endpoint)
+      setCopied(true)
+      window.setTimeout(() => setCopied(false), 1800)
+    } catch {
+      setError(t('tunnels.errors.logCopyFailed'))
+    }
+  }
+
+  return (
+    <section className="mt-4 rounded-xl border border-line bg-panel p-4">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="min-w-0">
+          <div className="text-xs text-muted">{t('console.serverEndpointTitle')}</div>
+          <div className="mt-1 text-xs text-teal">
+            {boundRelay ? t('console.serverEndpointRelay') : t('console.serverEndpointDirect')}
+          </div>
+          {endpoint ? (
+            <div className="mt-1 break-all font-mono text-lg">{endpoint}</div>
+          ) : (
+            <div className="mt-1 text-sm text-muted">
+              {loading ? t('tunnels.working') : t('console.serverEndpointUnavailable')}
+            </div>
+          )}
+        </div>
+        <div className="flex gap-2">
+          <button
+            type="button"
+            disabled={loading}
+            onClick={() => void refresh()}
+            className="rounded-lg border border-line bg-panel-2 px-3 py-2 text-xs disabled:opacity-50"
+          >
+            {t('console.refreshEndpoint')}
+          </button>
+          <button
+            type="button"
+            disabled={!endpoint}
+            onClick={() => void copyEndpoint()}
+            className="rounded-lg border border-line bg-panel-2 px-3 py-2 text-xs disabled:opacity-50"
+          >
+            {copied ? t('tunnels.logsCopied') : t('console.copyEndpoint')}
+          </button>
+        </div>
+      </div>
+      <p className="mt-2 text-xs text-muted">
+        {boundRelay ? t('console.serverEndpointRelayNote') : t('console.serverEndpointDirectNote')}
+      </p>
+      {error && <p className="mt-2 text-xs text-amber">{error}</p>}
+    </section>
   )
 }
 
@@ -109,8 +286,7 @@ export default function ServerView({ server, onBack }: Props): JSX.Element {
       if (d.id === server.id) setPlayers(d.players)
     })
     const offStats = window.api.runner.onStats((d) => {
-      if (d.id === server.id)
-        setStats({ ramMb: d.ramMb, cpu: d.cpu, tps: d.tps })
+      if (d.id === server.id) setStats({ ramMb: d.ramMb, cpu: d.cpu, tps: d.tps })
     })
     return () => {
       offLog()
@@ -251,7 +427,7 @@ export default function ServerView({ server, onBack }: Props): JSX.Element {
     : `0 GB / ${server.maxRamMb / 1024} GB`
 
   return (
-    <div className="flex h-full flex-col p-8">
+    <div className="flex h-full min-w-0 flex-col overflow-y-auto p-6">
       <button onClick={onBack} className="mb-4 w-fit text-sm text-muted hover:text-text">
         ← {t('console.back')}
       </button>
@@ -282,6 +458,8 @@ export default function ServerView({ server, onBack }: Props): JSX.Element {
         </div>
       </div>
 
+      <ServerConnectionCard key={server.id} server={server} />
+
       <div className="mt-6 flex gap-1 overflow-x-auto border-b border-line">
         {visibleTabs.map((id) => (
           <button
@@ -294,8 +472,7 @@ export default function ServerView({ server, onBack }: Props): JSX.Element {
                 : 'border-transparent text-muted hover:text-text')
             }
           >
-            {id === 'settings' &&
-            (!server.installed || status !== 'stopped' || !propsExists)
+            {id === 'settings' && (!server.installed || status !== 'stopped' || !propsExists)
               ? '🔒 '
               : ''}
             {t('tabs.' + id)}
@@ -317,10 +494,10 @@ export default function ServerView({ server, onBack }: Props): JSX.Element {
         tab !== 'plugins' &&
         tab !== 'mods' &&
         tab !== 'world' && (
-        <div className="mt-6 flex flex-1 items-center justify-center rounded-xl border border-dashed border-line text-sm text-muted">
-          {t('tabs.soon')}
-        </div>
-      )}
+          <div className="mt-6 flex flex-1 items-center justify-center rounded-xl border border-dashed border-line text-sm text-muted">
+            {t('tabs.soon')}
+          </div>
+        )}
 
       {tab === 'players' && (
         <ErrorBoundary key={`${server.id}-players`}>
@@ -349,7 +526,7 @@ export default function ServerView({ server, onBack }: Props): JSX.Element {
           <ServerFilesTab server={server} status={status} />
         </div>
       )}
-    
+
       {tab === 'launch' && (
         <div className="mt-6 flex min-h-0 flex-1 flex-col">
           <ErrorBoundary key={server.id}>
@@ -357,7 +534,7 @@ export default function ServerView({ server, onBack }: Props): JSX.Element {
           </ErrorBoundary>
         </div>
       )}
-    
+
       {tab === 'overview' && (
         <div className="mt-6 flex min-h-0 flex-1 flex-col gap-4">
           <div className="grid grid-cols-5 gap-3">
@@ -382,7 +559,10 @@ export default function ServerView({ server, onBack }: Props): JSX.Element {
                   {backups.length === 0
                     ? t('backup.empty')
                     : backups.slice(0, 3).map((backup) => (
-                        <div key={backup.id} className="mt-1 flex items-center justify-between gap-3">
+                        <div
+                          key={backup.id}
+                          className="mt-1 flex items-center justify-between gap-3"
+                        >
                           <span>{new Date(backup.createdAt).toLocaleString()}</span>
                           <button
                             onClick={() => restoreBackup(backup.id)}

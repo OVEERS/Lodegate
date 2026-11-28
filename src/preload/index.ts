@@ -23,6 +23,8 @@ interface TunnelFrpStatePayload {
     output: string[]
     invites: {
       id: string
+      serverAddress: string
+      publicAddress: string
       protocol: 'tcp' | 'udp' | 'both'
       remotePort: number
       createdAt: number
@@ -33,6 +35,7 @@ interface TunnelFrpStatePayload {
     status: 'stopped' | 'starting' | 'running' | 'stopping' | 'error'
     error: string | null
     serverAddress: string | null
+    publicAddress: string | null
     serverPort: number | null
     protocol: 'tcp' | 'udp' | 'both' | null
     remotePort: number | null
@@ -113,6 +116,7 @@ const api = {
   },
   tunnels: {
     externalIp: () => ipcRenderer.invoke('tunnels:externalIp'),
+    localIp: () => ipcRenderer.invoke('tunnels:localIp'),
     checkPort: (port: number, shareAddress: boolean) =>
       ipcRenderer.invoke('tunnels:checkPort', port, shareAddress),
     mapPort: (port: number, allowRouterChange: boolean) =>
@@ -129,8 +133,8 @@ const api = {
       bandwidthLimitMBps: number
     }) => ipcRenderer.invoke('tunnels:relayStart', options),
     stopRelay: () => ipcRenderer.invoke('tunnels:relayStop'),
-    createInvite: (host: string, protocol: 'tcp' | 'udp' | 'both') =>
-      ipcRenderer.invoke('tunnels:inviteCreate', host, protocol),
+    createInvite: (host: string, publicAddress: string, protocol: 'tcp' | 'udp' | 'both') =>
+      ipcRenderer.invoke('tunnels:inviteCreate', host, publicAddress, protocol),
     revokeInvite: (id: string) => ipcRenderer.invoke('tunnels:inviteRevoke', id),
     importInvite: () => ipcRenderer.invoke('tunnels:inviteImport'),
     startClient: (options: {
@@ -143,6 +147,8 @@ const api = {
       useProxyProtocol?: boolean
     }) => ipcRenderer.invoke('tunnels:clientStart', options),
     stopClient: () => ipcRenderer.invoke('tunnels:clientStop'),
+    copyText: (value: string) => ipcRenderer.invoke('tunnels:copyText', value),
+    saveLogs: (value: string) => ipcRenderer.invoke('tunnels:saveLogs', value),
     onFrpState: (callback: (state: TunnelFrpStatePayload) => void) =>
       subscribe('tunnels:frpState', callback)
   },

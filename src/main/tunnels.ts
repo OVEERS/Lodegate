@@ -1,5 +1,7 @@
 import { ipcMain } from 'electron'
+import { lookup } from 'node:dns/promises'
 import { isIP } from 'node:net'
+import { networkInterfaces } from 'node:os'
 import type { Gateway, PortMapping } from '@achingbrain/nat-port-mapper'
 
 interface ActiveMapping {
@@ -53,6 +55,49 @@ async function getExternalIp(): Promise<string> {
     throw new Error('EXTERNAL_IP_FAILED')
   }
   return body.ip
+}
+
+function getLocalIp(): string | null {
+  const candidates = Object.entries(networkInterfaces()).flatMap(([name, addresses]) =>
+    (addresses ?? [])
+      .filter((entry) => entry.family === 'IPv4' && !entry.internal)
+      .filter((entry) => {
+        const parts = entry.address.split('.').map(Number)
+        return (
+          parts.length === 4 &&
+          (parts[0] === 10 ||
+            (parts[0] === 172 && parts[1] >= 16 && parts[1] <= 31) ||
+            (parts[0] === 192 && parts[1] === 168))
+        )
+      })
+      .map((entry) => ({
+        address: entry.address,
+        virtual: /virtual|vmware|virtualbox|hyper-v|wsl|docker/i.test(name)
+      }))
+  )
+
+  return (
+    candidates.find((candidate) => !candidate.virtual)?.address ?? candidates[0]?.address ?? null
+  )
+}
+
+export async function verifyPublicEndpoint(host: string): Promise<void> {
+  if (isIP(host) === 0 && !host.includes('.')) {
+    throw new Error('PUBLIC_HOST_DOMAIN_REQUIRED')
+  }
+
+  const publicIp = await getExternalIp()
+  let addresses: { address: string; family: number }[]
+  try {
+    addresses = await lookup(host, { all: true, verbatim: true })
+  } catch (error) {
+    console.error(`Не удалось проверить DNS публичного адреса ${host}`, error)
+    throw new Error('PUBLIC_HOST_DNS_FAILED', { cause: error })
+  }
+
+  if (addresses.length === 0 || addresses.some(({ address }) => address !== publicIp)) {
+    throw new Error('PUBLIC_HOST_NOT_RELAY')
+  }
 }
 
 async function checkExternalPort(
@@ -199,6 +244,7 @@ export async function cleanupTunnelMappings(): Promise<void> {
 
 export function registerTunnelsIpc(): void {
   ipcMain.handle('tunnels:externalIp', () => getExternalIp())
+  ipcMain.handle('tunnels:localIp', () => getLocalIp())
   ipcMain.handle('tunnels:checkPort', (_event, port: unknown, shareAddress: unknown) =>
     checkExternalPort(port, shareAddress)
   )

@@ -1,6 +1,7 @@
 import {
   app,
   BrowserWindow,
+  clipboard,
   dialog,
   ipcMain,
   type OpenDialogOptions,
@@ -26,11 +27,13 @@ import { extractZipEntries } from './archives'
 import { loadServers } from './servers'
 import { readServerPropertyValues } from './properties'
 import { isServerActive } from './runner'
+import { verifyPublicEndpoint } from './tunnels'
 
 const FRP_VERSION = '0.72.0'
 const TOKEN_META = 'lodegate_invite'
 const MAX_DOWNLOAD_BYTES = 64 * 1024 * 1024
 const MAX_PLUGIN_BODY_BYTES = 64 * 1024
+const MAX_EXPORTED_LOG_BYTES = 2 * 1024 * 1024
 
 const RELEASES: Record<string, { sha256: string }> = {
   'win32-x64': {
@@ -46,6 +49,7 @@ interface RelayInvite {
   version: 1 | 2
   id: string
   serverAddress: string
+  publicAddress?: string
   serverPort: number
   authToken: string
   inviteToken: string
@@ -56,6 +60,8 @@ interface RelayInvite {
 
 interface ManagedInvite {
   id: string
+  serverAddress: string
+  publicAddress: string
   tokenHash: string
   protocol: 'tcp' | 'udp' | 'both'
   remotePort: number
@@ -121,6 +127,8 @@ interface ClientRun {
 
 interface PublicInvite {
   id: string
+  serverAddress: string
+  publicAddress: string
   protocol: 'tcp' | 'udp' | 'both'
   remotePort: number
   createdAt: number
@@ -155,6 +163,7 @@ interface ClientState {
   status: 'stopped' | 'starting' | 'running' | 'stopping' | 'error'
   error: string | null
   serverAddress: string | null
+  publicAddress: string | null
   serverPort: number | null
   protocol: 'tcp' | 'udp' | 'both' | null
   remotePort: number | null
@@ -404,8 +413,10 @@ function publicRelayState(): RelayState {
     metrics: { ...relayRun.metrics },
     output: relayOutput,
     invites: [...relayRun.invites.values()].map(
-      ({ id, protocol, remotePort, createdAt, active }) => ({
+      ({ id, serverAddress, publicAddress, protocol, remotePort, createdAt, active }) => ({
         id,
+        serverAddress,
+        publicAddress,
         protocol,
         remotePort,
         createdAt,
@@ -422,6 +433,7 @@ function publicClientState(): ClientState {
       status: clientError ? 'error' : 'stopped',
       error: clientError,
       serverAddress: invite?.serverAddress ?? null,
+      publicAddress: invite?.publicAddress ?? null,
       serverPort: invite?.serverPort ?? null,
       protocol: invite?.protocol ?? null,
       remotePort: invite?.remotePort ?? null,
@@ -442,6 +454,7 @@ function publicClientState(): ClientState {
     status: clientRun.status,
     error: null,
     serverAddress: clientRun.invite.serverAddress,
+    publicAddress: clientRun.invite.publicAddress ?? null,
     serverPort: clientRun.invite.serverPort,
     protocol: clientRun.invite.protocol,
     remotePort: clientRun.invite.remotePort,
@@ -1012,8 +1025,8 @@ async function startRelayInternal(optionsValue: unknown): Promise<RelayState> {
   }
 }
 
-function validateHost(value: unknown): string {
-  if (typeof value !== 'string') throw new Error('INVALID_RELAY_HOST')
+function validateHost(value: unknown, invalidCode = 'INVALID_RELAY_HOST'): string {
+  if (typeof value !== 'string') throw new Error(invalidCode)
   const host = value.trim().replace(/^\[|\]$/g, '')
   if (
     host.length < 1 ||
@@ -1024,7 +1037,7 @@ function validateHost(value: unknown): string {
         .split('.')
         .every((label) => /^[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?$/.test(label)))
   ) {
-    throw new Error('INVALID_RELAY_HOST')
+    throw new Error(invalidCode)
   }
   return host
 }
@@ -1042,11 +1055,14 @@ function nextAvailablePort(run: RelayRun): number {
 
 async function createInvite(
   hostValue: unknown,
+  publicAddressValue: unknown,
   protocolValue: unknown
 ): Promise<PublicInvite | null> {
   const run = relayRun
   if (!run || run.status !== 'running') throw new Error('RELAY_NOT_RUNNING')
   const host = validateHost(hostValue)
+  const publicAddress = validateHost(publicAddressValue, 'INVALID_PUBLIC_HOST')
+  await verifyPublicEndpoint(publicAddress)
   if (protocolValue !== 'tcp' && protocolValue !== 'udp' && protocolValue !== 'both') {
     throw new Error('INVALID_INVITE_PROTOCOL')
   }
@@ -1063,6 +1079,7 @@ async function createInvite(
     version: protocolValue === 'both' ? 2 : 1,
     id,
     serverAddress: host,
+    publicAddress,
     serverPort: run.bindPort,
     authToken: run.authToken,
     inviteToken,
@@ -1098,6 +1115,8 @@ async function createInvite(
     }
     const publicInvite: ManagedInvite = {
       id,
+      serverAddress: host,
+      publicAddress,
       tokenHash: sha256(inviteToken),
       protocol: invite.protocol,
       remotePort,
@@ -1108,6 +1127,8 @@ async function createInvite(
     publishState()
     return {
       id: publicInvite.id,
+      serverAddress: publicInvite.serverAddress,
+      publicAddress: publicInvite.publicAddress,
       protocol: publicInvite.protocol,
       remotePort: publicInvite.remotePort,
       createdAt: publicInvite.createdAt,
@@ -1174,7 +1195,11 @@ function validateInvite(value: unknown): RelayInvite {
   ) {
     throw new Error('INVITE_INVALID')
   }
-  const serverAddress = validateHost(data.serverAddress)
+  const serverAddress = validateHost(data.serverAddress, 'INVITE_INVALID')
+  const publicAddress =
+    data.publicAddress === undefined
+      ? undefined
+      : validateHost(data.publicAddress, 'INVITE_INVALID')
   if (
     typeof data.serverPort !== 'number' ||
     !Number.isInteger(data.serverPort) ||
@@ -1209,6 +1234,7 @@ function validateInvite(value: unknown): RelayInvite {
     version: data.version,
     id: data.id,
     serverAddress,
+    ...(publicAddress ? { publicAddress } : {}),
     serverPort,
     authToken: data.authToken,
     inviteToken: data.inviteToken,
@@ -1221,6 +1247,7 @@ function validateInvite(value: unknown): RelayInvite {
 async function importInvite(): Promise<{
   cancelled: boolean
   serverAddress?: string
+  publicAddress?: string
   serverPort?: number
   protocol?: 'tcp' | 'udp' | 'both'
   remotePort?: number
@@ -1253,6 +1280,7 @@ async function importInvite(): Promise<{
   return {
     cancelled: false,
     serverAddress: importedInvite.serverAddress,
+    publicAddress: importedInvite.publicAddress,
     serverPort: importedInvite.serverPort,
     protocol: importedInvite.protocol,
     remotePort: importedInvite.remotePort
@@ -1533,6 +1561,43 @@ async function stopClient(): Promise<ClientState> {
   return publicClientState()
 }
 
+function validateLogText(value: unknown): string {
+  if (typeof value !== 'string' || Buffer.byteLength(value, 'utf8') > MAX_EXPORTED_LOG_BYTES) {
+    throw new Error('INVALID_LOG_CONTENT')
+  }
+  return value
+}
+
+function copyText(value: unknown): boolean {
+  const content = validateLogText(value)
+  try {
+    clipboard.writeText(content)
+    return true
+  } catch (error) {
+    throw new Error('LOG_COPY_FAILED', { cause: error })
+  }
+}
+
+async function saveLogs(value: unknown): Promise<{ cancelled: boolean; path?: string }> {
+  const content = validateLogText(value)
+  const parent = BrowserWindow.getFocusedWindow() ?? BrowserWindow.getAllWindows()[0]
+  const options: SaveDialogOptions = {
+    title: 'Save Lodegate tunnel logs',
+    defaultPath: join(app.getPath('downloads'), 'lodegate-tunnels.log'),
+    filters: [{ name: 'Log files', extensions: ['log', 'txt'] }]
+  }
+  const result = parent
+    ? await dialog.showSaveDialog(parent, options)
+    : await dialog.showSaveDialog(options)
+  if (result.canceled || !result.filePath) return { cancelled: true }
+  try {
+    writeFileSync(result.filePath, content, { encoding: 'utf8', mode: 0o600 })
+  } catch (error) {
+    throw new Error('LOG_EXPORT_FAILED', { cause: error })
+  }
+  return { cancelled: false, path: result.filePath }
+}
+
 export async function cleanupFrpProcesses(): Promise<void> {
   await Promise.all([
     relayRun ? stopProcess(relayRun) : Promise.resolve(),
@@ -1547,11 +1612,15 @@ export function registerFrpIpc(): void {
   }))
   ipcMain.handle('tunnels:relayStart', (_event, options: unknown) => startRelay(options))
   ipcMain.handle('tunnels:relayStop', () => stopRelay())
-  ipcMain.handle('tunnels:inviteCreate', (_event, host: unknown, protocol: unknown) =>
-    createInvite(host, protocol)
+  ipcMain.handle(
+    'tunnels:inviteCreate',
+    (_event, host: unknown, publicAddress: unknown, protocol: unknown) =>
+      createInvite(host, publicAddress, protocol)
   )
   ipcMain.handle('tunnels:inviteRevoke', (_event, id: unknown) => revokeInvite(id))
   ipcMain.handle('tunnels:inviteImport', () => importInvite())
   ipcMain.handle('tunnels:clientStart', (_event, options: unknown) => startClient(options))
   ipcMain.handle('tunnels:clientStop', () => stopClient())
+  ipcMain.handle('tunnels:copyText', (_event, value: unknown) => copyText(value))
+  ipcMain.handle('tunnels:saveLogs', (_event, value: unknown) => saveLogs(value))
 }

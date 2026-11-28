@@ -106,6 +106,8 @@ declare global {
 
   interface TunnelInvite {
     id: string
+    serverAddress: string
+    publicAddress: string
     protocol: 'tcp' | 'udp' | 'both'
     remotePort: number
     createdAt: number
@@ -138,6 +140,7 @@ declare global {
     status: 'stopped' | 'starting' | 'running' | 'stopping' | 'error'
     error: string | null
     serverAddress: string | null
+    publicAddress: string | null
     serverPort: number | null
     protocol: 'tcp' | 'udp' | 'both' | null
     remotePort: number | null
@@ -260,6 +263,7 @@ declare global {
       }
       tunnels: {
         externalIp: () => Promise<string>
+        localIp: () => Promise<string | null>
         checkPort: (port: number, shareAddress: boolean) => Promise<{ ip: string; online: boolean }>
         mapPort: (port: number, allowRouterChange: boolean) => Promise<TunnelPortMapping>
         unmapPort: (port: number) => Promise<void>
@@ -276,12 +280,14 @@ declare global {
         stopRelay: () => Promise<TunnelRelayState>
         createInvite: (
           host: string,
+          publicAddress: string,
           protocol: 'tcp' | 'udp' | 'both'
         ) => Promise<TunnelInvite | null>
         revokeInvite: (id: string) => Promise<TunnelRelayState>
         importInvite: () => Promise<{
           cancelled: boolean
           serverAddress?: string
+          publicAddress?: string
           serverPort?: number
           protocol?: 'tcp' | 'udp' | 'both'
           remotePort?: number
@@ -296,6 +302,8 @@ declare global {
           useProxyProtocol?: boolean
         }) => Promise<TunnelClientState>
         stopClient: () => Promise<TunnelClientState>
+        copyText: (value: string) => Promise<boolean>
+        saveLogs: (value: string) => Promise<{ cancelled: boolean; path?: string }>
         onFrpState: (callback: (state: TunnelFrpState) => void) => () => void
       }
       versions: {

@@ -15,6 +15,10 @@ export const en: Dictionary = {
   tunnels: {
     title: 'Tunnels',
     description: 'Set up direct access and tunnels for your game server.',
+    sectionDirect: 'Direct access',
+    sectionRelay: 'Relay',
+    sectionConnect: 'Connect',
+    sectionBedrock: 'Bedrock / Geyser',
     directTitle: 'Direct connection',
     directDescription:
       'Start your Java server and enter its port to check internet reachability or create a TCP port mapping on your router.',
@@ -55,12 +59,22 @@ export const en: Dictionary = {
       'For internet access, forward the control TCP port and the game port range to this computer; UDP invites also require forwarding the range over UDP. On a VPS, open the ports in the provider panel and system firewall. Each invite reserves one port from the range.',
     relayStart: 'Start relay',
     relayStop: 'Stop relay',
-    relayPublicAddress: 'Relay public IP or domain',
+    relayConnectionAddress: 'Relay address for frpc',
+    relayConnectionAddressHelp:
+      'frpc connects to this host to create the tunnel. This PC’s LAN IP is detected automatically, but you can edit it. If frpc and frps run on the same computer, you can use 127.0.0.1.',
+    useLocalIp: 'Use local IP',
+    localIpNotDetected: 'Could not detect a LAN IP. Enter the relay address manually.',
+    playerPublicAddress: 'Public address for players',
+    playerPublicAddressHelp:
+      'Players enter this address with the invite port. Use an IP or a domain you control. When creating an invite, Lodegate checks that all DNS addresses point to this relay’s current public IP. Configure an A record or DDNS for the domain. A bare name such as “hypixel” cannot be created as an alias.',
+    useThisPublicIp: 'Use this PC’s public IP',
     relayStartConfirm:
       'This will expose frps on this computer’s network interfaces. Understand the address disclosure risk and forward only the required ports. Continue?',
     createInvite: 'Create invite file',
     inviteConfirm:
-      'The invite contains access secrets. Save it and share it only with a trusted person using a secure method. Create it?',
+      'The invite contains a secret used by frpc. Share the file only with the trusted game-server owner. Send players the public address and port listed below, not this file. Create it?',
+    playersConnectTo: 'Players connect to',
+    frpcConnectsTo: 'frpc connects to',
     inviteActive: 'active',
     inviteRevoked: 'revoked',
     revokeInvite: 'Revoke',
@@ -108,14 +122,20 @@ export const en: Dictionary = {
     geyserInstructions:
       'Stop the server before installing. After install, start and stop it once so Geyser creates its config, then apply settings here. Create a TCP + UDP invite: the public port is shared while the local game-server TCP and Geyser UDP ports may differ.',
     geyserInstalled: 'Installed',
-    geyserViaVersionInstalled: 'A compatible ViaVersion was installed because this Minecraft version needs it.',
-    geyserConfigured: 'Geyser settings were saved; a backup of the previous config was created if it changed.',
+    geyserViaVersionInstalled:
+      'A compatible ViaVersion was installed because this Minecraft version needs it.',
+    geyserConfigured:
+      'Geyser settings were saved; a backup of the previous config was created if it changed.',
     importInvite: 'Import invite',
     localServerPort: 'Local server port',
     localUdpPort: 'Local UDP port',
     connect: 'Connect',
     disconnect: 'Disconnect',
-    forwardingTo: 'Public entry point:',
+    forwardingTo: 'Player address:',
+    copyLogs: 'Copy logs',
+    saveLogs: 'Save logs…',
+    logsCopied: 'Logs copied.',
+    logsSaved: 'Logs saved',
     relayMetrics: {
       clients: 'Clients',
       proxies: 'Proxies',
@@ -168,6 +188,17 @@ export const en: Dictionary = {
       invalidConnectionLimit: 'The TCP connection limit must be between 1 and 1000.',
       invalidBandwidthLimit: 'The bandwidth limit must be between 1 and 100 MB/s.',
       invalidRelayHost: 'Enter an IP address or domain name without a scheme or port.',
+      invalidPublicHost: 'Enter the public IP address or domain players will use.',
+      publicHostDomainRequired:
+        'Enter an IP or a fully qualified domain name, such as play.example.net.',
+      publicHostDnsFailed: 'Could not resolve the domain. Check its DNS records and try again.',
+      publicHostNotRelay:
+        'This IP or domain does not point exclusively to the relay’s current public IP. Check the address and DNS records; if a VPN is enabled, disconnect it or enter the correct address.',
+      localIpFailed: 'Could not retrieve this PC’s local IP address.',
+      localIpNotFound: 'No local IPv4 address was found. Enter the relay address manually.',
+      invalidLogContent: 'The logs are too large to copy or save.',
+      logCopyFailed: 'Could not copy the logs.',
+      logExportFailed: 'Could not save the log file.',
       inviteNotFound: 'The invite was not found or has already been revoked.',
       inviteInvalid: 'The invite file is damaged or uses an unsupported format.',
       inviteRequired: 'Import an invite file first.',
@@ -195,15 +226,20 @@ export const en: Dictionary = {
         'Enable advanced.haproxy-protocol in the selected Velocity server’s velocity.toml first.',
       serverProxyConfigMissing: 'Could not read the selected server’s velocity.toml.',
       geyserServerRequired: 'Select a server for the Bedrock bridge.',
-      geyserUnsupportedCore: 'Geyser setup is currently supported for Paper, Purpur, Folia, and Velocity.',
+      geyserUnsupportedCore:
+        'Geyser setup is currently supported for Paper, Purpur, Folia, and Velocity.',
       geyserUnsupportedPlatform: 'No official Geyser build is available for this server platform.',
-      geyserAlreadyInstalled: 'Geyser or Floodgate files already exist; remove or manage them manually to avoid duplicate plugins.',
+      geyserAlreadyInstalled:
+        'Geyser or Floodgate files already exist; remove or manage them manually to avoid duplicate plugins.',
       geyserDownloadFailed: 'Could not retrieve verified official Geyser/Floodgate build metadata.',
-      geyserViaVersionUnavailable: 'No compatible ViaVersion release was found for this Minecraft version.',
+      geyserViaVersionUnavailable:
+        'No compatible ViaVersion release was found for this Minecraft version.',
       geyserUnsafePluginDirectory: 'The plugins directory is not a regular folder.',
-      geyserConfigNotFound: 'Start and stop the server once after installing Geyser to generate its config.',
+      geyserConfigNotFound:
+        'Start and stop the server once after installing Geyser to generate its config.',
       geyserConfigUnsupported: 'The Geyser config has an unsupported layout and was not changed.',
-      geyserFloodgateRequired: 'Floodgate must be installed before choosing Floodgate authentication.',
+      geyserFloodgateRequired:
+        'Floodgate must be installed before choosing Floodgate authentication.',
       invalidGeyserPort: 'Enter a Bedrock port between 1024 and 65535.',
       invalidGeyserAuthMode: 'Choose a supported Bedrock authentication mode.',
       metricsUnavailable: 'Relay metrics are temporarily unavailable.',
@@ -223,39 +259,39 @@ export const en: Dictionary = {
     preparing: 'Preparing…',
     downloading: 'Downloading core',
     installingJava: 'Installing Java (download and unpack, may take a minute)…',
-        installingCore: 'Installing core (installer, may take a few minutes)…',
+    installingCore: 'Installing core (installer, may take a few minutes)…',
     installError: 'Install error'
   },
   import: {
-        title: 'Import existing server',
-        folder: 'Server folder',
-        noFolder: 'No folder selected',
-        chooseCore: 'Select a core',
-        action: 'Import',
-        importing: 'Importing…',
-        detected: 'Core and version are detected from server files.',
-        error: 'Could not import server.'
+    title: 'Import existing server',
+    folder: 'Server folder',
+    noFolder: 'No folder selected',
+    chooseCore: 'Select a core',
+    action: 'Import',
+    importing: 'Importing…',
+    detected: 'Core and version are detected from server files.',
+    error: 'Could not import server.'
   },
   backup: {
-        title: 'Backups',
-        create: 'Create backup',
-        restore: 'Restore this backup',
-        clone: 'Clone for testing',
-        empty: 'No backups yet.',
-        created: 'Backup created.',
-        restored: 'Server restored from backup.',
-        cloned: 'Clone created.',
-        confirmRestore: 'The current server folder will be saved as a recovery backup. Continue?',
-        testSuffix: 'test',
-        error: 'Could not complete the operation'
+    title: 'Backups',
+    create: 'Create backup',
+    restore: 'Restore this backup',
+    clone: 'Clone for testing',
+    empty: 'No backups yet.',
+    created: 'Backup created.',
+    restored: 'Server restored from backup.',
+    cloned: 'Clone created.',
+    confirmRestore: 'The current server folder will be saved as a recovery backup. Continue?',
+    testSuffix: 'test',
+    error: 'Could not complete the operation'
   },
   removeServer: {
-        title: 'Remove server?',
-        text: 'The server will be removed from the list. You can keep its folder or move it to the Recycle Bin.',
-        files: 'Also move the server folder to the Windows Recycle Bin',
-        confirm: 'Remove server',
-        cancel: 'Cancel',
-        error: 'Could not remove the server'
+    title: 'Remove server?',
+    text: 'The server will be removed from the list. You can keep its folder or move it to the Recycle Bin.',
+    files: 'Also move the server folder to the Windows Recycle Bin',
+    confirm: 'Remove server',
+    cancel: 'Cancel',
+    error: 'Could not remove the server'
   },
   wizard: {
     title: 'New server',
@@ -317,6 +353,17 @@ export const en: Dictionary = {
     eulaCheck: 'I have read and accept the EULA',
     eulaAccept: 'Accept and continue',
     startError: 'Could not start',
+    serverEndpointTitle: 'Connection address',
+    serverEndpointRelay: 'Through relay',
+    serverEndpointDirect: 'Direct address',
+    serverEndpointRelayNote:
+      'This is the player address; the invite port is included. If no address appears, create a new invite with a public address.',
+    serverEndpointDirectNote:
+      'This is the public IP detected for this PC via api.ipify.org. External access requires TCP port forwarding and a firewall rule; a VPN may show a different IP.',
+    serverEndpointUnavailable:
+      'Could not determine the address. Refresh it or check the server settings.',
+    refreshEndpoint: 'Refresh address',
+    copyEndpoint: 'Copy',
     portConflict:
       'Port {port} is already used by "{server}". Stop it or change the port in the server settings.',
     portInUse:
@@ -381,7 +428,8 @@ export const en: Dictionary = {
     refresh: 'Refresh',
     stopHint: 'World and datapack changes are only available while the server is stopped.',
     worldList: 'Saved worlds',
-    confirmReset: 'The current world will be moved to the Recycle Bin and recreated at the next start. Continue?',
+    confirmReset:
+      'The current world will be moved to the Recycle Bin and recreated at the next start. Continue?',
     reset: 'The world will be recreated.',
     resetCurrent: 'Reset current world',
     noWorlds: 'No worlds yet. Create one below and start the server.',
@@ -466,7 +514,7 @@ export const en: Dictionary = {
     ok: 'Got it',
     loading: 'Loading…'
   },
-    files: {
+  files: {
     refresh: 'Refresh',
     newFile: '+ File',
     newFolder: '+ Folder',
@@ -501,7 +549,7 @@ export const en: Dictionary = {
     truncated: 'Only the first 512 KB of the file are shown.',
     imageHint: 'Image preview'
   },
-    launch: {
+  launch: {
     memory: 'Memory',
     minRam: 'Minimum RAM (-Xms)',
     minRamDesc: 'Initial heap size',
@@ -516,7 +564,8 @@ export const en: Dictionary = {
     aikar: "Use Aikar's Flags",
     aikarDesc: 'Optimized flags for Minecraft (G1 collector)',
     zgc: 'Use ZGC',
-    zgcDesc: 'Z Garbage Collector (Java 15+). Incompatible with Aikar, enabling one disables the other',
+    zgcDesc:
+      'Z Garbage Collector (Java 15+). Incompatible with Aikar, enabling one disables the other',
     jmx: 'Enable JMX monitoring',
     jmxDesc: 'Java Management Extensions, local only, port 9010',
     jvmArgs: 'Extra JVM arguments',
